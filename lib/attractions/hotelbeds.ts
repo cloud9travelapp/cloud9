@@ -154,6 +154,14 @@ function amountsFromMin(v: RawAmountsFrom | undefined): number | null {
   return null;
 }
 
+/** Diagnostics only: pass a provider node through UNINTERPRETED, bounded so a
+ *  log row cannot balloon. Non-arrays (a bare `amountsFrom` number) ride as-is
+ *  — the point is to see the shape we were given, mapping being exactly what
+ *  hid the field identity in the first place. */
+function capArray(v: unknown, n: number): unknown {
+  return Array.isArray(v) ? v.slice(0, n) : v;
+}
+
 /** Activity duration in minutes — ONLY from a metric that genuinely denotes
  *  LENGTH.
  *
@@ -221,22 +229,57 @@ function toCategory(raw: RawActivity): AttractionCategory {
   return "tours";
 }
 
+/** Which field a from-price actually came from. The 2026-12-03 Milan round
+ *  showed WHY this has to be recorded rather than reasoned about: the whole
+ *  stack agreed on 278 and the open question was never "what is the number"
+ *  but "which field carried it" — answerable only by logging the winner. */
+export type FromPriceSource =
+  | "activity.amountsFrom"
+  | "modality.amountsFrom"
+  | "modality.amount.amounts";
+
 /** PER-PERSON from-price ONLY. rateDetails.totalAmount is a BOOKING TOTAL
  *  (whole party/private group), NOT a per-person price — using it as a
  *  fallback showed a private-group total labeled "from … per person" (the
  *  Zurich 225-vs-market finding, 2026-07-24). An activity whose only prices
- *  are group totals gets an honest price-less card instead. */
+ *  are group totals gets an honest price-less card instead.
+ *
+ *  CAUTION (measured 2026-12-03, Milan): dropping that fallback did NOT make
+ *  the remaining fields per-person. `rateTotals` has been EMPTY in every
+ *  activity_price_shape row ever recorded, so the removed branch never fired
+ *  here — while `activity.amountsFrom` itself carried 278.35 for a product the
+ *  provider's own content calls a "small group" guided Duomo visit (market
+ *  ~€40–70pp). A service/private price can therefore arrive ALREADY INSIDE the
+ *  per-person field. Resolving that needs the raw rate nodes this round logs;
+ *  until then the precedence below is unchanged and deliberately so. */
 function firstPrice(raw: RawActivity): number | null {
+  return firstPriceWithSource(raw).price;
+}
+
+/** firstPrice, plus which field won — identical value and precedence (a
+ *  running minimum over the same set as the old Math.min, ties keeping the
+ *  earlier field). Exported for the unit test that pins that equivalence. */
+export function firstPriceWithSource(raw: RawActivity): {
+  price: number | null;
+  source: FromPriceSource | null;
+} {
   const top = amountsFromMin(raw.amountsFrom);
-  if (top != null) return top;
-  const nums: number[] = [];
+  if (top != null) return { price: top, source: "activity.amountsFrom" };
+  let price: number | null = null;
+  let source: FromPriceSource | null = null;
   for (const m of raw.modalities ?? []) {
     const mf = amountsFromMin(m.amountsFrom);
-    if (mf != null) nums.push(mf);
+    if (mf != null && (price == null || mf < price)) {
+      price = mf;
+      source = "modality.amountsFrom";
+    }
     for (const a of m.amount?.amounts ?? [])
-      if (typeof a.amount === "number" && a.amount > 0) nums.push(a.amount);
+      if (typeof a.amount === "number" && a.amount > 0 && (price == null || a.amount < price)) {
+        price = a.amount;
+        source = "modality.amount.amounts";
+      }
   }
-  return nums.length ? Math.min(...nums) : null;
+  return { price, source: price == null ? null : source };
 }
 
 /**
@@ -502,27 +545,57 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
     } catch (mapErr) {
       console.error("mapActivities threw:", mapErr);
     }
-    // TEMP: per-modality price summary for the first 3 activities — answers
-    // the market-sanity question (private-group totals vs shared per-person
-    // rates: the Zurich 225-vs-market finding). Remove once assessed.
-    for (const a of rawActivities.slice(0, 3)) {
-      const modalities = (a.modalities ?? []).slice(0, 6).map((m) => ({
-        name: (m.name ?? "?").slice(0, 60),
-        perPersonMin: amountsFromMin(m.amountsFrom),
-        rateTotals: (m.rates ?? [])
-          .flatMap((r) => r.rateDetails ?? [])
-          .map((d) => d.totalAmount)
-          .filter((t): t is number => typeof t === "number")
-          .slice(0, 4),
-      }));
-      await logDiag("activity_price_shape", {
-        code: a.code ?? a.activityCode,
-        name: (typeof a.name === "string" ? a.name : a.content?.name)?.slice(0, 60),
-        topAmountsFromMin: amountsFromMin(a.amountsFrom),
-        modalities,
-        mappedFromPrice: firstPrice(a),
-      });
-    }
+    // TEMP: per-modality price shape — the evidence base for "is this number
+    // per person or a whole-service price?". One row per activity (the shape
+    // the 2026-07/2026-12 rows already use, so a single query spans both).
+    //
+    // EVERY activity, not the first 3 (2026-12-03): the Milan round needed
+    // "systematic or one bad row?" and a 3-row sample cannot answer it for a
+    // 40-item page — it only happened to suffice because that search returned
+    // exactly 3. Writes run in parallel; logDiag is best-effort and never
+    // throws, so a slow diag can neither fail nor serialize the search.
+    //
+    // The RAW nodes ride along deliberately, mapped values having proved
+    // insufficient: `rateTotals` was empty in all seven historical rows, and
+    // `amount.amounts` was never logged at all, so the field that actually
+    // carried 278.35 could only be inferred. `amountsFrom` entries are
+    // per-pax-type in the docs — the raw node shows whether real responses
+    // carry paxType/age qualifiers (per-person) or a bare service amount, and
+    // `paxAmounts` (typed `unknown`, never parsed) is the provider's own
+    // per-pax breakdown: the second independent number this diagnosis lacked.
+    await Promise.all(
+      rawActivities.map((a) => {
+        const modalities = (a.modalities ?? []).slice(0, 6).map((m) => ({
+          name: (m.name ?? "?").slice(0, 60),
+          perPersonMin: amountsFromMin(m.amountsFrom),
+          rateTotals: (m.rates ?? [])
+            .flatMap((r) => r.rateDetails ?? [])
+            .map((d) => d.totalAmount)
+            .filter((t): t is number => typeof t === "number")
+            .slice(0, 4),
+          // Untouched provider nodes, bounded so one row cannot balloon.
+          rawAmountsFrom: capArray(m.amountsFrom, 6),
+          rawAmount: m.amount ? { amounts: capArray(m.amount.amounts, 6) } : null,
+          rawRates: (m.rates ?? []).slice(0, 3).map((r) => ({
+            rateDetails: (r.rateDetails ?? []).slice(0, 3).map((d) => ({
+              totalAmount: d.totalAmount,
+              paxAmounts: capArray(d.paxAmounts, 6),
+            })),
+          })),
+        }));
+        const mapped = firstPriceWithSource(a);
+        return logDiag("activity_price_shape", {
+          code: a.code ?? a.activityCode,
+          name: (typeof a.name === "string" ? a.name : a.content?.name)?.slice(0, 60),
+          topAmountsFromMin: amountsFromMin(a.amountsFrom),
+          modalities,
+          mappedFromPrice: mapped.price,
+          // WHICH field won — the question this round exists to answer.
+          priceSource: mapped.source,
+          rawTopAmountsFrom: capArray(a.amountsFrom, 6),
+        });
+      }),
+    );
     await cachePut(key, offers);
     // Option A: modalities ride the availability response we already paid for
     // — captured per activity, zero extra API calls (the modal's "rooms").

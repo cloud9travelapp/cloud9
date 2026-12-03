@@ -210,3 +210,72 @@ describe("mapModalities (the activity's 'rooms')", async () => {
     expect(out[0]).toMatchObject({ name: "Timed", perPerson: 40, durationMinutes: 150 });
   });
 });
+
+describe("firstPriceWithSource (which field the card's from-price came from)", async () => {
+  const { firstPriceWithSource } = await import("@/lib/attractions/hotelbeds");
+
+  // The Milan 2026-12-03 shape, verbatim: one modality, no totals anywhere,
+  // and the price sitting in the ACTIVITY-level amountsFrom.
+  it("attributes the real Milan Duomo row to activity.amountsFrom", () => {
+    const raw = {
+      code: "E-E10-A1JGNO0362",
+      amountsFrom: 278.35,
+      modalities: [{ name: "Private Tour", amountsFrom: 278.35 }],
+    };
+    expect(firstPriceWithSource(raw)).toEqual({
+      price: 278.35,
+      source: "activity.amountsFrom",
+    });
+  });
+
+  it("short-circuits on the activity level even when a modality is cheaper", () => {
+    // Deliberate, pre-existing precedence — pinned so a later price round
+    // changes it knowingly rather than by accident.
+    const raw = { amountsFrom: 100, modalities: [{ amountsFrom: [{ amount: 20 }] }] };
+    expect(firstPriceWithSource(raw)).toEqual({ price: 100, source: "activity.amountsFrom" });
+  });
+
+  it("falls back to the lowest positive modality price and names its field", () => {
+    const viaAmountsFrom = {
+      modalities: [{ amountsFrom: [{ amount: 90 }] }, { amountsFrom: [{ amount: 45 }] }],
+    };
+    expect(firstPriceWithSource(viaAmountsFrom)).toEqual({
+      price: 45,
+      source: "modality.amountsFrom",
+    });
+
+    const viaAmountAmounts = {
+      modalities: [{ amountsFrom: [{ amount: 90 }], amount: { amounts: [{ amount: 30 }] } }],
+    };
+    expect(firstPriceWithSource(viaAmountAmounts)).toEqual({
+      price: 30,
+      source: "modality.amount.amounts",
+    });
+  });
+
+  it("equals a plain minimum over every candidate (the pre-refactor behavior)", () => {
+    const raw = {
+      modalities: [
+        { amountsFrom: [{ amount: 80 }, { amount: 0 }], amount: { amounts: [{ amount: 55 }] } },
+        { amountsFrom: 70, amount: { amounts: [{ amount: 120 }] } },
+      ],
+    };
+    const candidates = [80, 55, 70, 120]; // 0 is not a price
+    expect(firstPriceWithSource(raw).price).toBe(Math.min(...candidates));
+  });
+
+  it("keeps the EARLIER field on a tie", () => {
+    const raw = { modalities: [{ amountsFrom: 50, amount: { amounts: [{ amount: 50 }] } }] };
+    expect(firstPriceWithSource(raw).source).toBe("modality.amountsFrom");
+  });
+
+  it("never sources a price from rateDetails.totalAmount (the Zurich guard)", () => {
+    const raw = { modalities: [{ name: "Private", rates: [{ rateDetails: [{ totalAmount: 225 }] }] }] };
+    expect(firstPriceWithSource(raw)).toEqual({ price: null, source: null });
+  });
+
+  it("treats 0 and absent as no price, never as a price", () => {
+    expect(firstPriceWithSource({ amountsFrom: 0 }).price).toBeNull();
+    expect(firstPriceWithSource({}).source).toBeNull();
+  });
+});
