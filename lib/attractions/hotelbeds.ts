@@ -110,7 +110,30 @@ async function liveCallsToday(): Promise<number> {
 // (PLURAL — a number or an array of pax amounts), currency is `currencyName`,
 // duration rides each modality. All optional/defensive — the trace's rawSample
 // verifies against reality.
-type RawAmountsFrom = number | Array<{ amount?: number }>;
+/** One pax-type band, as real responses carry it (measured 2026-12-03):
+ *  `{paxType:"ADULT", ageFrom:13, ageTo:999, amount:12.69, boxOfficeAmount:17}`
+ *  beside `{paxType:"CHILD", ageFrom:4, ageTo:12, amount:6.98, …}`. The type
+ *  used to declare `{amount}` alone, which is how a CHILD fare could become a
+ *  card's "per person" price unnoticed. `boxOfficeAmount` is the provider's
+ *  own RETAIL price per pax. */
+type RawPaxAmount = {
+  amount?: number;
+  paxType?: string;
+  ageFrom?: number;
+  ageTo?: number;
+  boxOfficeAmount?: number;
+  mandatoryApplyAmount?: boolean;
+};
+type RawAmountsFrom = number | RawPaxAmount[];
+/** `totalAmount` is an OBJECT, not a number (measured 2026-12-03):
+ *  `{amount: 92.55, boxOfficeAmount: 99, mandatoryApplyAmount: false}`. While
+ *  it was typed `number` the `typeof === "number"` filter discarded every
+ *  total, which is why `rateTotals` was empty in every diag row ever written
+ *  and why `groupTotal` could never populate — the July 2026 "drop the
+ *  booking-total fallback" fix removed a branch already dead from THIS. */
+type RawTotalAmount =
+  | number
+  | { amount?: number; boxOfficeAmount?: number; mandatoryApplyAmount?: boolean };
 type RawActivity = {
   code?: string;
   activityCode?: string;
@@ -133,17 +156,61 @@ type RawActivity = {
     name?: string;
     amountsFrom?: RawAmountsFrom;
     duration?: { value?: number; metric?: string };
-    amount?: { amounts?: Array<{ amount?: number }> };
-    rates?: Array<{ rateDetails?: Array<{ totalAmount?: number; paxAmounts?: unknown }> }>;
+    amount?: { amounts?: RawPaxAmount[] };
+    rates?: Array<{
+      rateDetails?: Array<{ totalAmount?: RawTotalAmount; paxAmounts?: RawPaxAmount[] }>;
+    }>;
   }>;
   currencyName?: string;
   currency?: string;
 };
 
-/** Lowest POSITIVE amount — amountsFrom arrives as per-pax-type entries and
- *  CHILD/INFANT rows are often 0; a bare Math.min turned EVERY card into
- *  "0 EUR" (live 2026-07-24 finding). 0/absent = no price, never a price. */
-function amountsFromMin(v: RawAmountsFrom | undefined): number | null {
+/** The ADULT price, with the provider's retail price beside it.
+ *
+ *  A traveller reading "from €X per person" reads the price THEY will pay, so
+ *  the band has to be chosen by paxType, not by size. Taking the lowest
+ *  positive amount (the 2026-07-24 shape of this function, which existed to
+ *  skip CHILD rows priced at 0) quietly adopted every NON-zero child fare
+ *  instead: measured 2026-12-03, 6 of 13 Paris activities were under-quoted,
+ *  worst by EUR 52.96 — "Bateaux Parisiens – Paris Essentiel" showed its
+ *  CHILD band (ages 0–11, EUR 39.59) while an adult pays EUR 92.55. Milan and
+ *  Berlin looked clean only because their products carry no cheaper band.
+ *
+ *  Order: cheapest positive ADULT band → else the band reaching the oldest age
+ *  (the adult-most one on offer) → else cheapest positive, the old rule. All
+ *  37 rows measured that day carry a positive ADULT band, so the fallbacks
+ *  guard shapes we have never actually seen. 0/absent is still no price. */
+function adultAmount(
+  v: RawAmountsFrom | undefined,
+): { amount: number; boxOffice?: number } | null {
+  if (typeof v === "number") return v > 0 ? { amount: v } : null;
+  if (!Array.isArray(v)) return null;
+  const priced = v.filter(
+    (e): e is RawPaxAmount & { amount: number } =>
+      !!e && typeof e.amount === "number" && e.amount > 0,
+  );
+  if (!priced.length) return null;
+  const out = (e: RawPaxAmount & { amount: number }) => ({
+    amount: e.amount,
+    ...(typeof e.boxOfficeAmount === "number" && e.boxOfficeAmount > 0
+      ? { boxOffice: e.boxOfficeAmount }
+      : {}),
+  });
+  const cheapest = (list: Array<RawPaxAmount & { amount: number }>) =>
+    list.reduce((lo, e) => (e.amount < lo.amount ? e : lo));
+
+  const adults = priced.filter((e) => (e.paxType ?? "").trim().toUpperCase() === "ADULT");
+  if (adults.length) return out(cheapest(adults));
+  const aged = priced.filter((e) => typeof e.ageTo === "number");
+  if (aged.length) return out(aged.reduce((hi, e) => (e.ageTo! > hi.ageTo! ? e : hi)));
+  return out(cheapest(priced));
+}
+
+/** The OLD rule — lowest positive across every band, adult or not. Kept for
+ *  ONE purpose: the price-shape diag reports it beside the adult amount, so a
+ *  single query still spans the historical rows and the gap between the two
+ *  stays measurable. Never use it for a displayed price. */
+function lowestPositiveAmount(v: RawAmountsFrom | undefined): number | null {
   if (typeof v === "number") return v > 0 ? v : null;
   if (Array.isArray(v)) {
     const nums = v
@@ -151,6 +218,15 @@ function amountsFromMin(v: RawAmountsFrom | undefined): number | null {
       .filter((n): n is number => typeof n === "number" && n > 0);
     if (nums.length) return Math.min(...nums);
   }
+  return null;
+}
+
+/** `totalAmount` → its number, accepting both the real object shape and a bare
+ *  number (defensive: a provider that simplifies the field keeps working). */
+function totalAmountValue(t: RawTotalAmount | undefined): number | null {
+  if (typeof t === "number") return t > 0 ? t : null;
+  if (t && typeof t === "object" && typeof t.amount === "number" && t.amount > 0)
+    return t.amount;
   return null;
 }
 
@@ -238,55 +314,73 @@ export type FromPriceSource =
   | "modality.amountsFrom"
   | "modality.amount.amounts";
 
-/** PER-PERSON from-price ONLY. rateDetails.totalAmount is a BOOKING TOTAL
- *  (whole party/private group), NOT a per-person price — using it as a
- *  fallback showed a private-group total labeled "from … per person" (the
- *  Zurich 225-vs-market finding, 2026-07-24). An activity whose only prices
- *  are group totals gets an honest price-less card instead.
+/** The card's "from … per person" price: the ADULT band, never a booking
+ *  total and never a cheaper pax type.
  *
- *  CAUTION (measured 2026-12-03, Milan): dropping that fallback did NOT make
- *  the remaining fields per-person. `rateTotals` has been EMPTY in every
- *  activity_price_shape row ever recorded, so the removed branch never fired
- *  here — while `activity.amountsFrom` itself carried 278.35 for a product the
- *  provider's own content calls a "small group" guided Duomo visit (market
- *  ~€40–70pp). A service/private price can therefore arrive ALREADY INSIDE the
- *  per-person field. Resolving that needs the raw rate nodes this round logs;
- *  until then the precedence below is unchanged and deliberately so. */
+ *  `rateDetails.totalAmount` stays out of this path. The 2026-07-24 reasoning
+ *  for that was right in spirit and wrong in evidence — see the note on
+ *  RawTotalAmount: the field was mistyped, so the branch removed then had
+ *  already been dead, and the "private-group total shown as per person"
+ *  diagnosis it rested on is DISPROVEN. Measured 2026-12-03, the Milan prices
+ *  it was blamed for come from `amountsFrom` entries the provider labels
+ *  `paxType: "ADULT"`, age band 6–999, beside a CHILD band at 0 and a per-adult
+ *  `boxOfficeAmount` of 315 — a per-adult price, carried faithfully. Those
+ *  products are genuinely dear (two are "Private Tour" modalities); that is an
+ *  inventory question, not a mapping one. The REAL defect was the opposite:
+ *  under-quoting from cheaper pax bands, which `adultAmount` now fixes. */
 function firstPrice(raw: RawActivity): number | null {
   return firstPriceWithSource(raw).price;
 }
 
-/** firstPrice, plus which field won — identical value and precedence (a
- *  running minimum over the same set as the old Math.min, ties keeping the
- *  earlier field). Exported for the unit test that pins that equivalence. */
+/** firstPrice, plus which field won and the provider's retail price for the
+ *  same band. Precedence is unchanged (activity level short-circuits, then the
+ *  cheapest modality price); only WHICH band each level yields has changed.
+ *  Exported for the unit tests that pin the real response shapes. */
 export function firstPriceWithSource(raw: RawActivity): {
   price: number | null;
   source: FromPriceSource | null;
+  boxOffice?: number;
 } {
-  const top = amountsFromMin(raw.amountsFrom);
-  if (top != null) return { price: top, source: "activity.amountsFrom" };
+  const top = adultAmount(raw.amountsFrom);
+  if (top != null)
+    return {
+      price: top.amount,
+      source: "activity.amountsFrom",
+      ...(top.boxOffice != null ? { boxOffice: top.boxOffice } : {}),
+    };
   let price: number | null = null;
   let source: FromPriceSource | null = null;
+  let boxOffice: number | undefined;
   for (const m of raw.modalities ?? []) {
-    const mf = amountsFromMin(m.amountsFrom);
-    if (mf != null && (price == null || mf < price)) {
-      price = mf;
+    const mf = adultAmount(m.amountsFrom);
+    if (mf != null && (price == null || mf.amount < price)) {
+      price = mf.amount;
       source = "modality.amountsFrom";
+      boxOffice = mf.boxOffice;
     }
-    for (const a of m.amount?.amounts ?? [])
-      if (typeof a.amount === "number" && a.amount > 0 && (price == null || a.amount < price)) {
-        price = a.amount;
-        source = "modality.amount.amounts";
-      }
+    const ma = adultAmount(m.amount?.amounts);
+    if (ma != null && (price == null || ma.amount < price)) {
+      price = ma.amount;
+      source = "modality.amount.amounts";
+      boxOffice = ma.boxOffice;
+    }
   }
+  if (price != null)
+    return {
+      price,
+      source,
+      ...(boxOffice != null ? { boxOffice } : {}),
+    };
   return { price, source: price == null ? null : source };
 }
 
 /**
  * Map a raw activity's modalities to their compact "rooms" form. Rate
- * semantics stay SEPARATE and labeled: perPerson from the per-person fields
- * (amountsFrom / amount.amounts), groupTotal from rateDetails.totalAmount —
- * the whole-booking price this round's from-price fix stopped mislabeling.
+ * semantics stay SEPARATE and labeled: perPerson is the ADULT band (same rule
+ * as the card — a modal that quoted a child fare would under-quote exactly as
+ * the cards did), groupTotal is the whole-booking total. The UI must never
+ * print a groupTotal as a per-person rate; it renders with its own "total for
+ * the group" label.
  * Exported for tests.
  */
 export function mapModalities(raw: RawActivity): AttractionModality[] {
@@ -294,15 +388,12 @@ export function mapModalities(raw: RawActivity): AttractionModality[] {
   for (const m of raw.modalities ?? []) {
     const name = (m.name ?? "").trim();
     if (!name) continue;
-    const perPerson = amountsFromMin(m.amountsFrom);
-    const perPersonAlt = (m.amount?.amounts ?? [])
-      .map((a) => a.amount)
-      .filter((n): n is number => typeof n === "number" && n > 0);
-    const pp = perPerson ?? (perPersonAlt.length ? Math.min(...perPersonAlt) : null);
+    const perPerson = adultAmount(m.amountsFrom) ?? adultAmount(m.amount?.amounts);
+    const pp = perPerson?.amount ?? null;
     const totals = (m.rates ?? [])
       .flatMap((r) => r.rateDetails ?? [])
-      .map((d) => d.totalAmount)
-      .filter((t): t is number => typeof t === "number" && t > 0);
+      .map((d) => totalAmountValue(d.totalAmount))
+      .filter((t): t is number => t != null);
     const groupTotal = totals.length ? Math.min(...totals) : null;
     if (pp == null && groupTotal == null) continue; // nothing priceable
     const durMin = durationMinutesFrom(m.duration);
@@ -422,7 +513,8 @@ function mapActivities(raw: RawActivity[], query: AttractionQuery): AttractionOf
     if (!code || !name) continue;
     // No positive price anywhere → an honest PRICE-LESS offer (no price line on
     // the card) — never print 0 and never fabricate a number.
-    const fromPrice = firstPrice(a);
+    const priced = firstPriceWithSource(a);
+    const fromPrice = priced.price;
     const durMin = durationMinutesFrom(
       a.content?.duration ?? a.modalities?.[0]?.duration,
     );
@@ -446,6 +538,10 @@ function mapActivities(raw: RawActivity[], query: AttractionQuery): AttractionOf
       ...(segmentationLabel(a) ? { categoryLabel: segmentationLabel(a) } : {}),
       durationMinutes: typeof durMin === "number" && durMin > 0 ? durMin : undefined,
       ...(fromPrice != null ? { fromPrice: Math.round(fromPrice) } : {}),
+      // CAPTURED, NOT DISPLAYED — the pricing round owns what to do with the
+      // provider's retail price. Unrounded on purpose: no consumer exists yet,
+      // so nothing justifies losing precision this early.
+      ...(priced.boxOffice != null ? { boxOfficePrice: priced.boxOffice } : {}),
       currency: normalizeCurrency(a.currencyName ?? a.currency),
       distanceKm,
       // Carried through (not just consumed for distanceKm) so the timeline map
@@ -567,11 +663,15 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
       rawActivities.map((a) => {
         const modalities = (a.modalities ?? []).slice(0, 6).map((m) => ({
           name: (m.name ?? "?").slice(0, 60),
-          perPersonMin: amountsFromMin(m.amountsFrom),
+          // Both rules, side by side: the historical lowest-positive and the
+          // ADULT band now displayed. Their difference IS the under-quote, so
+          // one query measures the regression rather than arguing about it.
+          perPersonMin: lowestPositiveAmount(m.amountsFrom),
+          perPersonAdult: adultAmount(m.amountsFrom)?.amount ?? null,
           rateTotals: (m.rates ?? [])
             .flatMap((r) => r.rateDetails ?? [])
-            .map((d) => d.totalAmount)
-            .filter((t): t is number => typeof t === "number")
+            .map((d) => totalAmountValue(d.totalAmount))
+            .filter((t): t is number => t != null)
             .slice(0, 4),
           // Untouched provider nodes, bounded so one row cannot balloon.
           rawAmountsFrom: capArray(m.amountsFrom, 6),
@@ -587,11 +687,14 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
         return logDiag("activity_price_shape", {
           code: a.code ?? a.activityCode,
           name: (typeof a.name === "string" ? a.name : a.content?.name)?.slice(0, 60),
-          topAmountsFromMin: amountsFromMin(a.amountsFrom),
+          topAmountsFromMin: lowestPositiveAmount(a.amountsFrom),
+          topAdultAmount: adultAmount(a.amountsFrom)?.amount ?? null,
           modalities,
           mappedFromPrice: mapped.price,
           // WHICH field won — the question this round exists to answer.
           priceSource: mapped.source,
+          // Captured for the pricing round; nothing displays it yet.
+          boxOfficeAmount: mapped.boxOffice ?? null,
           rawTopAmountsFrom: capArray(a.amountsFrom, 6),
         });
       }),

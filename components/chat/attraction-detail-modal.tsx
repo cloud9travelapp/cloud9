@@ -20,7 +20,10 @@ const T = {
   he: {
     from: "החל מ־",
     perPerson: "לאדם",
-    perGroup: "לקבוצה",
+    // A group total must read as a TOTAL — "לקבוצה" alone could pass for a
+    // rate. The two labels are the only thing telling a traveller whether the
+    // number multiplies by party size.
+    perGroup: "סה״כ לקבוצה",
     highlights: "עיקרי החוויה",
     whatsIncluded: "מה כלול",
     options: "אפשרויות הזמנה",
@@ -40,7 +43,7 @@ const T = {
   en: {
     from: "from",
     perPerson: "per person",
-    perGroup: "per group",
+    perGroup: "total for the group",
     highlights: "Highlights",
     whatsIncluded: "What's included",
     options: "Booking options",

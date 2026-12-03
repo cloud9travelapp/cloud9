@@ -253,7 +253,7 @@ describe("firstPriceWithSource (which field the card's from-price came from)", a
     });
   });
 
-  it("equals a plain minimum over every candidate (the pre-refactor behavior)", () => {
+  it("falls back to a plain minimum when NO band carries a paxType", () => {
     const raw = {
       modalities: [
         { amountsFrom: [{ amount: 80 }, { amount: 0 }], amount: { amounts: [{ amount: 55 }] } },
@@ -277,5 +277,120 @@ describe("firstPriceWithSource (which field the card's from-price came from)", a
   it("treats 0 and absent as no price, never as a price", () => {
     expect(firstPriceWithSource({ amountsFrom: 0 }).price).toBeNull();
     expect(firstPriceWithSource({}).source).toBeNull();
+  });
+});
+
+// ── The from-price is the ADULT band ────────────────────────────────────
+// Fixtures are COPIED VERBATIM from activity_price_shape rows of the live
+// searches on 2026-12-03 (Paris 13:19Z, Milan 13:23Z) — not retyped from a
+// remembered shape, which is how the pax-type bands went unnoticed for months.
+describe("from-price = the ADULT band (real 2026-12-03 responses)", async () => {
+  const { firstPriceWithSource, mapModalities } = await import("@/lib/attractions/hotelbeds");
+
+  // "Bateaux Parisiens – Paris Essentiel": the CHILD band is listed FIRST and
+  // is the cheapest, so the old lowest-positive rule showed EUR 39.59 to an
+  // adult who pays 92.55 — the worst gap measured that day (EUR 52.96).
+  const bateauxParisiens = {
+    amountsFrom: [
+      { ageTo: 11, amount: 39.59, ageFrom: 0, paxType: "CHILD", boxOfficeAmount: 40, mandatoryApplyAmount: false },
+      { ageTo: 999, amount: 92.55, ageFrom: 12, paxType: "ADULT", boxOfficeAmount: 99, mandatoryApplyAmount: false },
+    ],
+  };
+  // "Bateaux Mouches – Sightseeing Cruises": ADULT is listed first here, so
+  // order was never the bug — size was. Card showed 6.98; an adult pays 12.69.
+  const bateauxMouches = {
+    amountsFrom: [
+      { ageTo: 999, amount: 12.69, ageFrom: 13, paxType: "ADULT", boxOfficeAmount: 17, mandatoryApplyAmount: false },
+      { ageTo: 12, amount: 6.98, ageFrom: 4, paxType: "CHILD", boxOfficeAmount: 8, mandatoryApplyAmount: false },
+    ],
+  };
+  // Milan "Visit Duomo with Rooftop Sky View": the row that started the round.
+  // Its 278.35 is the provider's ADULT price and must NOT move.
+  const milanDuomo = {
+    amountsFrom: [
+      { ageTo: 999, amount: 278.35, ageFrom: 6, paxType: "ADULT", boxOfficeAmount: 315, mandatoryApplyAmount: true },
+      { ageTo: 5, amount: 0, ageFrom: 0, paxType: "CHILD", boxOfficeAmount: 0, mandatoryApplyAmount: true },
+    ],
+  };
+
+  it("takes the ADULT price, not the cheapest band (child-fare rows)", () => {
+    expect(firstPriceWithSource(bateauxParisiens)).toEqual({
+      price: 92.55,
+      source: "activity.amountsFrom",
+      boxOffice: 99,
+    });
+    expect(firstPriceWithSource(bateauxMouches)).toEqual({
+      price: 12.69,
+      source: "activity.amountsFrom",
+      boxOffice: 17,
+    });
+  });
+
+  it("leaves Milan unchanged — 278.35 IS the adult price", () => {
+    expect(firstPriceWithSource(milanDuomo)).toEqual({
+      price: 278.35,
+      source: "activity.amountsFrom",
+      boxOffice: 315,
+    });
+  });
+
+  it("still treats a 0 child band as no price, never as a price", () => {
+    expect(firstPriceWithSource({ amountsFrom: [{ paxType: "CHILD", amount: 0 }] }).price).toBeNull();
+  });
+
+  it("falls back to the oldest band when no ADULT band exists", () => {
+    const raw = {
+      amountsFrom: [
+        { paxType: "CHILD", ageFrom: 0, ageTo: 11, amount: 20 },
+        { paxType: "YOUTH", ageFrom: 12, ageTo: 25, amount: 35 },
+      ],
+    };
+    expect(firstPriceWithSource(raw).price).toBe(35);
+  });
+
+  it("keeps the ADULT rule inside the modal's modality list", () => {
+    const out = mapModalities({ modalities: [{ name: "Cruise", ...bateauxParisiens }] });
+    expect(out).toEqual([{ name: "Cruise", perPerson: 93 }]); // 92.55 rounded, NOT 40
+  });
+});
+
+describe("rateDetails.totalAmount is an object (real shape)", async () => {
+  const { mapModalities } = await import("@/lib/attractions/hotelbeds");
+
+  it("reads totalAmount.amount, which the `number` type used to discard", () => {
+    const out = mapModalities({
+      modalities: [
+        {
+          name: "Private Tour",
+          // No per-person band at all → the total is the only price, so it is
+          // labeled a GROUP TOTAL and the UI renders it as "total for the
+          // group" — never as a per-person rate.
+          rates: [{ rateDetails: [{ totalAmount: { amount: 225, boxOfficeAmount: 250 } }] }],
+        },
+      ],
+    });
+    expect(out).toEqual([{ name: "Private Tour", groupTotal: 225 }]);
+    expect(out[0].perPerson).toBeUndefined();
+  });
+
+  it("still accepts a bare numeric totalAmount", () => {
+    const out = mapModalities({
+      modalities: [{ name: "Legacy", rates: [{ rateDetails: [{ totalAmount: 180 }] }] }],
+    });
+    expect(out).toEqual([{ name: "Legacy", groupTotal: 180 }]);
+  });
+
+  it("never double-displays: a per-person band wins over its own pax total", () => {
+    const out = mapModalities({
+      modalities: [
+        {
+          name: "Shared",
+          amountsFrom: [{ paxType: "ADULT", amount: 50 }],
+          rates: [{ rateDetails: [{ totalAmount: { amount: 50 } }] }],
+        },
+      ],
+    });
+    expect(out).toEqual([{ name: "Shared", perPerson: 50 }]);
+    expect(out[0].groupTotal).toBeUndefined();
   });
 });

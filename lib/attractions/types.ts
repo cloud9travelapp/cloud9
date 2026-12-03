@@ -45,9 +45,18 @@ export type AttractionOffer = {
   categoryLabel?: string;
   area?: string; // neighbourhood / location proper noun
   durationMinutes?: number; // for the "duration" sort + card display
-  /** Per-person "from" price. ABSENT when the provider carries no positive
-   *  price — the card then honestly shows no price line (never "0"). */
+  /** Per-ADULT "from" price. ABSENT when the provider carries no positive
+   *  price — the card then honestly shows no price line (never "0").
+   *  Per ADULT specifically: provider bands are per pax TYPE, and picking the
+   *  cheapest of them showed child fares as the traveller's price (measured
+   *  2026-12-03: 6 of 13 Paris activities under-quoted, worst by €52.96). */
   fromPrice?: number;
+  /** The provider's own RETAIL ("box office") price for the same adult band,
+   *  beside our net `fromPrice`. CAPTURED ONLY — nothing displays it, and the
+   *  pricing round (markup over net vs. a real consumer anchor) decides what
+   *  it is for. Absent on cached offers written before 2026-12-03 and on
+   *  providers that carry no retail price. */
+  boxOfficePrice?: number;
   currency: string;
   distanceKm?: number; // straight-line km from the searched point
   /** The activity's own coordinates, when the provider supplies them — what
