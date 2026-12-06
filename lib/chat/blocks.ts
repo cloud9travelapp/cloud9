@@ -323,17 +323,20 @@ export function splitAttractions(content: string): {
     let lang: Lang = "en";
     let offersRaw: unknown;
     let recommendedRaw: unknown;
+    let privateRequested = false;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const obj = parsed as {
         mock?: unknown;
         lang?: unknown;
         offers?: unknown;
         recommendedId?: unknown;
+        privateRequested?: unknown;
       };
       offersRaw = obj.offers;
       mock = obj.mock !== false; // label unless explicitly false
       lang = obj.lang === "he" ? "he" : "en"; // default en unless exactly "he"
       recommendedRaw = obj.recommendedId;
+      privateRequested = obj.privateRequested === true;
     } else if (Array.isArray(parsed)) {
       offersRaw = parsed;
     }
@@ -350,11 +353,20 @@ export function splitAttractions(content: string): {
     });
     if (!offers.length) return { text, attractions: null };
     const shown = offers.slice(0, 8);
-    const recommendedId =
-      typeof recommendedRaw === "string" &&
-      shown.some((o) => o.id === recommendedRaw)
-        ? recommendedRaw
+    // A recommendation counts only when it names a SHOWN offer, and — enforced
+    // HERE rather than left to prompt wording — never when that offer is a
+    // PRIVATE tour. The concierge must not steer a traveller to a service
+    // priced per booking unless they asked for one; a prompt rule is a request,
+    // this is a guarantee. `privateRequested` is the explicit opt-out for when
+    // the user DID ask for private/luxury; nothing sets it yet (the prompt rule
+    // that does belongs to the behavior-spec round), so today it always fails
+    // closed.
+    const named =
+      typeof recommendedRaw === "string"
+        ? shown.find((o) => o.id === recommendedRaw)
         : undefined;
+    const recommendedId =
+      named && (privateRequested || !named.private) ? named.id : undefined;
     return {
       text,
       attractions: { mock, lang, offers: shown, ...(recommendedId ? { recommendedId } : {}) },

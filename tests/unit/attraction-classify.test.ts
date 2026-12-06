@@ -1,0 +1,173 @@
+import { describe, it, expect } from "vitest";
+import { privateSignalFor, isPrivateAttraction, tierCounts } from "@/lib/attractions/classify";
+
+/**
+ * Fixtures are the REAL product names from the live Paris / Berlin / Milan
+ * searches of 2026-12-03 (45 distinct products across 56 cached offers),
+ * pulled verbatim from attraction_search_cache rather than retyped. The
+ * expected classification is what was MEASURED, so loosening the rule later
+ * fails here instead of in front of a traveller.
+ */
+
+// Name says private — 15 distinct products.
+const PRIVATE_BY_NAME = [
+  "Berlin Christmas Market Private Walking Tour",
+  "Berlin Highlights - Private Full-Day Tour",
+  "Berlin Private Walking Tour",
+  "Best of Berlin - Private Half Day Walking Tour",
+  "Best of Milan: Walking Tour with Duomo and the Rooftop - Half-Day Private Tour",
+  "Discover Charlottenburg Palace and Gardens - Private Tour",
+  "Discover Paris - Private Walking Tour",
+  "Explore Bohemian Montmartre - Half-Day Private Walking Tour",
+  "German Beer Tasting Tour in Berlin Old Town - Private Tour",
+  "Louvre Museum and the Egyptian Collection - Private Tour",
+  "Paris Je T'aime Highlights - Half-Day Private Walking Tour",
+  "Potsdam Private Walking Tour",
+  "The Musée d'Orsay Highlights: Half-Day Private Tour",
+  "Traditional German Food and Berlin Old Town - Private Tour",
+  "Versailles Palace and Gardens - Private Tour",
+];
+
+// Name says nothing private — 30 distinct products. Several ARE private
+// (caught by modality or description below); the point here is that the NAME
+// signal alone must not claim them.
+const NOT_PRIVATE_BY_NAME = [
+  "Aquarium de Paris - Ticket",
+  "Bateaux Mouches - Sightseeing Cruises Across the Capital",
+  "Bateaux Mouches - The Sparkling Cruise",
+  "Bateaux Parisiens – Paris Essentiel Early Dinner Cruise",
+  "Berlin WelcomeCard - Save up to 50%",
+  "Berlin Wine Tasting and Winery Tour with a Wine Expert",
+  "Boat Cruise and Berlin’s Old Town Guided Tour - Skip the line Ticket",
+  "Bustronome - Gastronomic Lunch Experience",
+  "Bustronome Gastronomic Dinner Experience - Under the stars",
+  "Discover Berlin",
+  "Discover Leipzig the City of Art and Music from Berlin",
+  "Excursion to Potsdam - In Spanish",
+  "FALLING | IN LOVE Grand Show at Friedrichstadt - Palast Berlin",
+  "Food cruise with Bateaux Mouches",
+  "Grevin Wax Museum - Ticket",
+  "Hard Rock Cafe Berlin – Skip the Line",
+  "Historic tour of Berlin’s Old Town with a Visit to the Interactive DDR Museum - Half-Day Tour",
+  "Immersive Audio Walks Berlin",
+  "Immersive Audio Walks Paris",
+  "Le Diamant Bleu - Gourmet Dinner Cruise on the Seine River",
+  "Madame Brasserie Restaurant - Dinner at the Eiffel Tower",
+  "Madame Brasserie Restaurant - Lunch at the Eiffel Tower",
+  "Milan Highlights Walking Tour",
+  "Panoramic Visit of Berlin",
+  "Paris at Night - Walking Tour",
+  "Sachsenhausen Concentration Camp - Guided Tour",
+  "Third Reich and Second World War Guided Tour",
+  "Trattoria en Seine - Italian Lunch Cruise in Paris",
+  "Trattoria en Seine -Italian Dinner Cruise in Paris",
+  "Visit Duomo with Rooftop Sky View",
+];
+
+describe("private classification — the name signal, on all 45 real products", () => {
+  it("flags every product whose name says private, and only those", () => {
+    for (const name of PRIVATE_BY_NAME) {
+      expect(privateSignalFor({ name }), name).toBe("name");
+    }
+    for (const name of NOT_PRIVATE_BY_NAME) {
+      expect(privateSignalFor({ name }), name).toBeNull();
+    }
+  });
+
+  it("covers the whole measured set — 15 of 45", () => {
+    expect(PRIVATE_BY_NAME.length + NOT_PRIVATE_BY_NAME.length).toBe(45);
+    expect(PRIVATE_BY_NAME.filter((n) => isPrivateAttraction({ name: n }))).toHaveLength(15);
+  });
+});
+
+describe("private classification — modality and description", () => {
+  // Milan's two: neither the name nor the description says private, ONLY the
+  // modality does. Without this signal the all-private city is undetectable.
+  it("catches Milan from the modality name alone", () => {
+    expect(
+      privateSignalFor({
+        name: "Visit Duomo with Rooftop Sky View",
+        modalityNames: ["Private Tour"],
+        description: "Skip-the-line guided tour of Duomo and rooftop terraces. Small group tour.",
+      }),
+    ).toBe("modality");
+    expect(
+      privateSignalFor({ name: "Milan Highlights Walking Tour", modalityNames: ["Private Tour"] }),
+    ).toBe("modality");
+  });
+
+  // Berlin's three: name says nothing, the FULL description carries "Private"
+  // (measured — and the 140-char summary does NOT, which is why classification
+  // runs where the content is).
+  it("catches the Berlin products whose description says private", () => {
+    for (const name of [
+      "Discover Leipzig the City of Art and Music from Berlin",
+      "Historic tour of Berlin’s Old Town with a Visit to the Interactive DDR Museum - Half-Day Tour",
+      "Berlin Wine Tasting and Winery Tour with a Wine Expert",
+    ]) {
+      expect(
+        privateSignalFor({ name, modalityNames: ["Tour"], description: "… your Private guide …" }),
+        name,
+      ).toBe("description");
+    }
+  });
+
+  // THE GUARD. "Exclusive" is marketing copy on premium DINING. Matching it
+  // mis-flagged these three real products, each an ordinary per-person
+  // experience. If someone adds "exclusive" to the regex, this fails.
+  it("never treats “exclusive” as private — the three measured false positives", () => {
+    for (const name of [
+      "Bustronome - Gastronomic Lunch Experience",
+      "Bustronome Gastronomic Dinner Experience - Under the stars",
+      "Madame Brasserie Restaurant - Lunch at the Eiffel Tower",
+    ]) {
+      expect(
+        privateSignalFor({
+          name,
+          modalityNames: ["Lunch"],
+          description: "An exclusive gastronomic experience with panoramic views.",
+        }),
+        name,
+      ).toBeNull();
+    }
+  });
+
+  it("leaves the known holdout alone rather than guessing", () => {
+    // "Discover Berlin" (EUR 219) says nothing private anywhere. It stays in
+    // the default stack; the attraction_tiering diag is where that shows up.
+    expect(
+      privateSignalFor({
+        name: "Discover Berlin",
+        modalityNames: ["?"],
+        description: "A guided walk through the centre of Berlin.",
+      }),
+    ).toBeNull();
+  });
+
+  it("matches other spellings of private without matching unrelated words", () => {
+    expect(privateSignalFor({ name: "Visite privée du Louvre" })).toBe("name");
+    expect(privateSignalFor({ name: "Tour privado por Madrid" })).toBe("name");
+    expect(privateSignalFor({ name: "Deprivation tank experience" })).toBeNull();
+  });
+});
+
+describe("tierCounts", () => {
+  it("counts the split and flags an all-private city (Milan)", () => {
+    expect(tierCounts([{ private: true }, { private: true }, { private: true }])).toEqual({
+      total: 3,
+      private: 3,
+      regular: 0,
+      allPrivate: true,
+    });
+  });
+
+  it("is not all-private when anything regular exists, and not on an empty set", () => {
+    expect(tierCounts([{ private: true }, {}])).toEqual({
+      total: 2,
+      private: 1,
+      regular: 1,
+      allPrivate: false,
+    });
+    expect(tierCounts([]).allPrivate).toBe(false);
+  });
+});

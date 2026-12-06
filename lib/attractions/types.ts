@@ -51,6 +51,13 @@ export type AttractionOffer = {
    *  cheapest of them showed child fares as the traveller's price (measured
    *  2026-12-03: 6 of 13 Paris activities under-quoted, worst by €52.96). */
   fromPrice?: number;
+  /** TRUE when the provider's own words mark this a PRIVATE/exclusive service
+   *  — its name, one of its modality names, or its description. Private tours
+   *  leave the default card stack and live behind their own chip, because a
+   *  €278-per-adult private Duomo visit beside a €7 cruise reads as broken
+   *  even though both prices are correct. Absent/false = regular.
+   *  Set by `lib/attractions/classify.ts`; see there for what was measured. */
+  private?: boolean;
   /** The provider's own RETAIL ("box office") price for the same adult band,
    *  beside our net `fromPrice`. CAPTURED ONLY — nothing displays it, and the
    *  pricing round (markup over net vs. a real consumer anchor) decides what

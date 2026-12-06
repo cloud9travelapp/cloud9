@@ -4,6 +4,7 @@ import { haversineKm } from "@/lib/stays/hotelbeds";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { logDiag } from "@/lib/diag";
 import { mockSearchAttractions } from "./mock";
+import { privateSignalFor, tierCounts } from "./classify";
 import type {
   AttractionCategory,
   AttractionModality,
@@ -29,15 +30,15 @@ const DEFAULT_PAX_AGE = 30;
 const FETCH_TIMEOUT_MS = 8000; // abort a slow/hung Activities call → fast fallback
 
 // ── Cache + budget guard (best-effort; the app still works if Supabase is down)
-// Key prefix carries a GENERATION ("hba6" since duration and category mapping
-// were corrected — cached offers still hold 1440-minute "durations" and
-// description-polluted categories) so a mapping change invalidates stale
+// Key prefix carries a GENERATION ("hba7" since offers now carry the
+// private-tour flag — an hba6 row would serve unflagged offers and quietly
+// empty the "Private tours" chip) so a mapping change invalidates stale
 // cached offers without a migration. The quota counter matches "hba_|%", where
 // the underscore is EXACTLY one char, so a generation bump can never blind the
 // daily guard — the trap the stays counter hit on hb1→hb2.
 function cacheKey(query: AttractionQuery): string {
   return [
-    "hba6",
+    "hba7",
     (query.latitude ?? 0).toFixed(2),
     (query.longitude ?? 0).toFixed(2),
     query.from,
@@ -699,16 +700,53 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
         });
       }),
     );
-    await cachePut(key, offers);
     // Option A: modalities ride the availability response we already paid for
     // — captured per activity, zero extra API calls (the modal's "rooms").
     await captureModalities(rawActivities);
     // Batch-prefetch the stack's content (images/descriptions) in ONE call —
     // cards and the modal then read the permanent cache instead of firing a
     // live call each. Best-effort; the single-code fallback covers misses.
-    const contentPrefetched = await prefetchActivityContent(
-      offers.map((o) => o.id.slice(3)),
-    );
+    //
+    // This now runs BEFORE cachePut, because the DESCRIPTION is a private-tour
+    // signal and the offer cannot carry it: measured 2026-12-03, the 140-char
+    // `summary` adds ZERO classifications over the name while the full
+    // description adds 4 (Berlin's EUR 818 / 724 / 467 tours). The content is
+    // already paid for in this same call — reading it here rather than
+    // dropping it is the standing "the provider already supplies it" rule.
+    const prefetch = await prefetchActivityContent(offers.map((o) => o.id.slice(3)));
+    const contentPrefetched = prefetch.count;
+
+    // ── Private-tour classification (see lib/attractions/classify.ts) ──
+    const modalityNamesByCode = new Map<string, string[]>();
+    for (const a of rawActivities) {
+      const code = a.code ?? a.activityCode;
+      if (code) modalityNamesByCode.set(code, mapModalities(a).map((m) => m.name));
+    }
+    const signals: Record<string, number> = {};
+    offers = offers.map((o) => {
+      const code = o.id.slice(3);
+      const signal = privateSignalFor({
+        name: o.name,
+        modalityNames: modalityNamesByCode.get(code),
+        description: prefetch.descriptions[code],
+      });
+      if (!signal) return o;
+      signals[signal] = (signals[signal] ?? 0) + 1;
+      return { ...o, private: true };
+    });
+    // A silent misclassification should be one SQL query away. `signals` says
+    // WHICH of the provider's words fired, so a rule that starts over- or
+    // under-matching is visible before a user runs into it.
+    await logDiag("attraction_tiering", {
+      destination: query.destination,
+      ...tierCounts(offers),
+      signals,
+      // Descriptions missing (content 403 / quota) degrade classification to
+      // name+modality — worth knowing when the counts look thin.
+      withDescription: Object.keys(prefetch.descriptions).length,
+    });
+
+    await cachePut(key, offers);
     return {
       offers,
       status: res.status,
@@ -1030,8 +1068,10 @@ async function fetchActivityContentMulti(
 /** Batch-prefetch a card stack's content in ONE quota call at search time and
  *  cache it permanently — cards/modal then read the cache (no per-card live
  *  calls). Best-effort: a failure just means the per-card fallback path runs. */
-async function prefetchActivityContent(codes: string[]): Promise<number> {
-  if (!codes.length) return 0;
+async function prefetchActivityContent(
+  codes: string[],
+): Promise<{ count: number; descriptions: Record<string, string> }> {
+  if (!codes.length) return { count: 0, descriptions: {} };
   try {
     const byCode = await fetchActivityContentMulti(codes);
     const now = new Date().toISOString();
@@ -1044,10 +1084,18 @@ async function prefetchActivityContent(codes: string[]): Promise<number> {
     if (rows.length) {
       await getSupabaseAdmin().from("attraction_content_cache").upsert(rows);
     }
-    return rows.length;
+    // Hand the descriptions back rather than only writing them away: the
+    // private-tour classifier needs the FULL text, and this call already has
+    // it in memory.
+    const descriptions: Record<string, string> = {};
+    for (const [code, content] of Object.entries(byCode)) {
+      if (typeof content?.description === "string") descriptions[code] = content.description;
+    }
+    return { count: rows.length, descriptions };
   } catch (err) {
     console.error("Activity content prefetch failed:", err);
-    return 0;
+    // Classification degrades to name + modality; it never throws.
+    return { count: 0, descriptions: {} };
   }
 }
 

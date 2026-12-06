@@ -37,6 +37,7 @@ export function AttractionStack({
   onOpenDetail: (offer: AttractionOfferView) => void;
 }) {
   const [sort, setSort] = useState<AttractionSortMode>("fit");
+  const [showPrivate, setShowPrivate] = useState(false);
   const [offers, setOffers] = useState(attractions.offers);
   const [mock, setMock] = useState(attractions.mock);
   const [recommendedId, setRecommendedId] = useState(attractions.recommendedId);
@@ -68,6 +69,7 @@ export function AttractionStack({
       setMock(!!d.mock);
       setRecommendedId(undefined); // the badge belongs to the first batch
       setSort("fit");
+      setShowPrivate(false); // a replacement batch starts on the regular view
       setMoreState(d.remaining > 0 ? "idle" : "exhausted");
     } catch (err) {
       console.error("Attraction show more failed:", err);
@@ -75,11 +77,32 @@ export function AttractionStack({
     }
   }
 
-  const sorted = sortAttractionOffers(offers, sort, recommendedId);
+  // Private tours leave the default stack — a EUR 278/adult private Duomo
+  // visit beside a EUR 7 cruise reads as broken even though both are correct.
+  const privateOffers = offers.filter((o) => o.private);
+  const regularOffers = offers.filter((o) => !o.private);
+  // Milan today returns ONLY private tours. Defaulting to the regular view
+  // would render an empty stack, so when there is nothing regular to fall back
+  // to the private ones are what's shown. (The concierge saying so in words is
+  // the behavior-spec round, not this one.)
+  const onlyPrivate = privateOffers.length > 0 && regularOffers.length === 0;
+  const viewingPrivate = showPrivate || onlyPrivate;
+  const visible = viewingPrivate ? privateOffers : regularOffers;
+
+  const sorted = sortAttractionOffers(visible, sort, recommendedId);
   return (
     <div className="mt-2 flex w-full max-w-full flex-col gap-2 md:max-w-[82%]">
-      {offers.length > 1 ? (
-        <AttractionSortChips lang={attractions.lang} active={sort} onChange={setSort} />
+      {visible.length > 1 || (privateOffers.length > 0 && !onlyPrivate) ? (
+        <AttractionSortChips
+          lang={attractions.lang}
+          active={sort}
+          onChange={setSort}
+          // Hidden when every offer is private: the chip would be the only
+          // view there is, and a toggle that cannot toggle is noise.
+          privateCount={onlyPrivate ? 0 : privateOffers.length}
+          showPrivate={viewingPrivate}
+          onTogglePrivate={() => setShowPrivate((v) => !v)}
+        />
       ) : null}
       {sorted.map((offer, ci) => (
         <div

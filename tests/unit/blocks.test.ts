@@ -7,6 +7,7 @@ import {
   hasErrorMarker,
   parseAssistantMessage,
   sortStayOffers,
+  splitAttractions,
   splitDates,
   splitMore,
   splitFlights,
@@ -322,5 +323,38 @@ describe("stripHtmlTags", () => {
   it("leaves bare '<' and non-tag angle text alone", () => {
     expect(stripHtmlTags("2 < 3 and a > b")).toBe("2 < 3 and a > b");
     expect(stripHtmlTags("email <a@b.com>")).toBe("email <a@b.com>");
+  });
+});
+
+describe("splitAttractions — a private tour can never be the recommendation", () => {
+  const block = (recommendedId: string, extra = "") =>
+    `Here you go.\n<<ATTRACTIONS>> {"lang":"he","mock":false,"recommendedId":"${recommendedId}"${extra},"offers":[` +
+    `{"id":"hb-A","name":"Bateaux Mouches - Sightseeing Cruises","category":"water","currency":"EUR","fromPrice":12},` +
+    `{"id":"hb-B","name":"Versailles Palace and Gardens - Private Tour","category":"tours","currency":"EUR","fromPrice":1056,"private":true}` +
+    `]} <<END>>`;
+
+  it("keeps a recommendation that names a REGULAR offer", () => {
+    const { attractions } = splitAttractions(block("hb-A"));
+    expect(attractions?.recommendedId).toBe("hb-A");
+  });
+
+  it("DROPS a recommendation that names a private offer", () => {
+    // Enforced in code, not left to prompt wording: the concierge must not
+    // steer a traveller to a per-booking service they did not ask for.
+    const { attractions } = splitAttractions(block("hb-B"));
+    expect(attractions?.recommendedId).toBeUndefined();
+    // the offer itself still renders — it is hidden behind the chip, not dropped
+    expect(attractions?.offers.map((o) => o.id)).toEqual(["hb-A", "hb-B"]);
+  });
+
+  it("allows it only when the request context explicitly asked for private", () => {
+    const { attractions } = splitAttractions(block("hb-B", `,"privateRequested":true`));
+    expect(attractions?.recommendedId).toBe("hb-B");
+  });
+
+  it("carries the private flag through to the cards", () => {
+    const { attractions } = splitAttractions(block("hb-A"));
+    expect(attractions?.offers.find((o) => o.id === "hb-B")?.private).toBe(true);
+    expect(attractions?.offers.find((o) => o.id === "hb-A")?.private).toBeUndefined();
   });
 });
