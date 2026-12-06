@@ -415,12 +415,26 @@ export function splitDates(content: string): {
  * one-block-per-message model contract; the model never writes it), so it is
  * parsed separately from parseAssistantMessage.
  */
-export function splitMore(content: string): { key: string } | null {
+/** Pool-wide counts per tab, carried on the server-authored MORE ticket so the
+ *  tab labels survive a reload — returning to a saved trip is the main way the
+ *  app is used, and counting only what is on screen made Barcelona's
+ *  "Private tours (30)" vanish on refresh. Absent on tickets written before
+ *  this shipped, and absent when there is no ticket at all; in the latter case
+ *  the shown offers ARE the pool, so counting them is exact, not a fallback. */
+export type MoreTiers = { regular: number; private: number };
+
+export function splitMore(content: string): { key: string; tiers?: MoreTiers } | null {
   const raw = blockRaw(content, "MORE");
   if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw) as { key?: unknown };
-    return typeof parsed.key === "string" && parsed.key ? { key: parsed.key } : null;
+    const parsed = JSON.parse(raw) as { key?: unknown; tiers?: unknown };
+    if (typeof parsed.key !== "string" || !parsed.key) return null;
+    const t = parsed.tiers as Partial<MoreTiers> | undefined;
+    const tiers =
+      t && typeof t.regular === "number" && typeof t.private === "number"
+        ? { regular: t.regular, private: t.private }
+        : undefined;
+    return { key: parsed.key, ...(tiers ? { tiers } : {}) };
   } catch {
     return null;
   }

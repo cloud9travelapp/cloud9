@@ -1059,7 +1059,6 @@ const A_LABELS: Record<
     kmFromCenter: (km: number) => string;
     sortAria: string;
     sortLabel: Record<AttractionSortMode, string>;
-    privateTours: string;
   }
 > = {
   he: {
@@ -1074,7 +1073,6 @@ const A_LABELS: Record<
     kmFromCenter: (km) => `${km} ק"מ מהמרכז`,
     sortAria: "מיון אטרקציות",
     sortLabel: { fit: "הכי מתאים לי", priceAsc: "זול→יקר", priceDesc: "יקר→זול", distance: "קרוב למרכז" },
-    privateTours: "סיורים פרטיים",
   },
   en: {
     from: "from",
@@ -1088,7 +1086,6 @@ const A_LABELS: Record<
     kmFromCenter: (km) => `${km} km from center`,
     sortAria: "Sort attractions",
     sortLabel: { fit: "Best fit", priceAsc: "Price ↑", priceDesc: "Price ↓", distance: "Near center" },
-    privateTours: "Private tours",
   },
 };
 
@@ -1099,24 +1096,17 @@ function durationLabel(mins: number): string {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
-/** Compact sort chips above an attractions card stack — client-side re-sort,
- *  plus the private-tours FILTER chip when the search returned any. The filter
- *  chip only appears when `privateCount > 0`: a chip that leads nowhere is
- *  worse than no chip. */
+/** Compact sort chips above an attractions card stack — client-side re-sort.
+ *  Filtering by tier belongs to AttractionTabs, not to a chip: two filled
+ *  pills side by side read as one selection. */
 export function AttractionSortChips({
   lang,
   active,
   onChange,
-  privateCount = 0,
-  showPrivate = false,
-  onTogglePrivate,
 }: {
   lang: Lang;
   active: AttractionSortMode;
   onChange: (mode: AttractionSortMode) => void;
-  privateCount?: number;
-  showPrivate?: boolean;
-  onTogglePrivate?: () => void;
 }) {
   const L = A_LABELS[lang];
   const MODES: AttractionSortMode[] = ["fit", "priceAsc", "priceDesc", "distance"];
@@ -1139,16 +1129,6 @@ export function AttractionSortChips({
           {L.sortLabel[m]}
         </button>
       ))}
-      {privateCount > 0 && onTogglePrivate ? (
-        <button
-          type="button"
-          onClick={onTogglePrivate}
-          aria-pressed={showPrivate}
-          className={chip(showPrivate)}
-        >
-          {`${L.privateTours} (${privateCount})`}
-        </button>
-      ) : null}
     </div>
   );
 }

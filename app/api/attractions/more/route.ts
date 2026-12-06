@@ -17,7 +17,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  let body: { key?: unknown; excludeIds?: unknown };
+  let body: { key?: unknown; excludeIds?: unknown; tier?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -65,7 +65,14 @@ export async function POST(request: Request) {
   if (!pool) {
     return Response.json({ offers: [], remaining: 0, expired: true });
   }
-  const { offers, remaining } = nextAttractionBatch(pool, {
+  // "Show more" stays inside the ACTIVE tab: a private-tours tab must not
+  // refill with ticketed attractions, and vice versa. Unknown/absent tier
+  // keeps the old whole-pool behaviour, so an older client still works.
+  const tier = body.tier === "private" || body.tier === "regular" ? body.tier : null;
+  const scoped = tier
+    ? pool.filter((o) => (tier === "private" ? !!o.private : !o.private))
+    : pool;
+  const { offers, remaining } = nextAttractionBatch(scoped, {
     priceLevel: query.priceLevel,
     sortBy,
     excludeIds,

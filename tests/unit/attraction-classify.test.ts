@@ -171,3 +171,58 @@ describe("tierCounts", () => {
     expect(tierCounts([]).allPrivate).toBe(false);
   });
 });
+
+describe("tabPlan — which tabs render and which opens first", async () => {
+  const { tabPlan } = await import("@/components/chat/attraction-tabs");
+
+  it("Barcelona (10 regular / 30 private): both tabs, opens on regular", () => {
+    expect(tabPlan({ regular: 10, private: 30 })).toEqual({
+      keys: ["regular", "private"],
+      active: "regular",
+    });
+  });
+
+  // The Florence case the rule exists for: one regular offer is a lone Hard
+  // Rock Cafe, and opening there would claim the city has one thing to do.
+  it("Florence (1 / 19): both tabs, opens on PRIVATE, not the single card", () => {
+    expect(tabPlan({ regular: 1, private: 19 })).toEqual({
+      keys: ["regular", "private"],
+      active: "private",
+    });
+  });
+
+  it("Milan (0 / 3): the empty tab is not rendered", () => {
+    expect(tabPlan({ regular: 0, private: 3 })).toEqual({
+      keys: ["private"],
+      active: "private",
+    });
+  });
+
+  it("neither tab reaches 3: opens on the fullest", () => {
+    expect(tabPlan({ regular: 2, private: 1 }).active).toBe("regular");
+    expect(tabPlan({ regular: 1, private: 2 }).active).toBe("private");
+  });
+
+  it("no offers at all: no tabs", () => {
+    expect(tabPlan({ regular: 0, private: 0 }).keys).toEqual([]);
+  });
+});
+
+describe("splitMore carries pool tiers without breaking old messages", async () => {
+  const { splitMore } = await import("@/lib/chat/blocks");
+
+  it("reads tiers when the ticket has them", () => {
+    const c = 'x\n<<MORE>>\n{"key":"abc","tiers":{"regular":10,"private":30}}\n<<END>>';
+    expect(splitMore(c)).toEqual({ key: "abc", tiers: { regular: 10, private: 30 } });
+  });
+
+  // A conversation saved before this shipped must keep its show-more button.
+  it("still returns the key for a ticket written before tiers existed", () => {
+    expect(splitMore('x\n<<MORE>>\n{"key":"abc"}\n<<END>>')).toEqual({ key: "abc" });
+  });
+
+  it("ignores a malformed tiers object rather than guessing", () => {
+    const c = 'x\n<<MORE>>\n{"key":"abc","tiers":{"regular":"ten"}}\n<<END>>';
+    expect(splitMore(c)).toEqual({ key: "abc" });
+  });
+});

@@ -793,6 +793,7 @@ export default function ChatClient({
                     <AttractionStack
                       attractions={attractions}
                       moreKey={splitMore(m.content)?.key ?? null}
+                      tiers={splitMore(m.content)?.tiers ?? null}
                       sessionSeenIds={collectShownAttractionIds(
                         messages.map((msg) => msg.content),
                       )}

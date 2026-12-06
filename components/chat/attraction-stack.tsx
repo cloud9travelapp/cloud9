@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   AttractionCard,
   AttractionSortChips,
@@ -9,7 +9,13 @@ import {
   type AttractionSortMode,
   type AttractionsPayload,
 } from "./message-parts";
-import { sortAttractionOffers } from "@/lib/chat/blocks";
+import { sortAttractionOffers, type MoreTiers } from "@/lib/chat/blocks";
+import {
+  AttractionTabs,
+  tabPlan,
+  type AttractionTabKey,
+  type TabCounts,
+} from "./attraction-tabs";
 
 /**
  * The attractions card stack: sort chips (when there's something to sort) +
@@ -22,6 +28,7 @@ import { sortAttractionOffers } from "@/lib/chat/blocks";
 export function AttractionStack({
   attractions,
   moreKey,
+  tiers,
   sessionSeenIds,
   isHearted,
   onToggleHeart,
@@ -30,6 +37,10 @@ export function AttractionStack({
 }: {
   attractions: AttractionsPayload;
   moreKey: string | null;
+  /** Pool-wide counts from the server-authored MORE ticket, so the tab labels
+   *  survive a reload. Absent when there is no ticket — and then the shown
+   *  offers ARE the pool, so counting them is exact rather than a fallback. */
+  tiers: MoreTiers | null;
   sessionSeenIds: string[];
   isHearted: (offerId: string) => boolean;
   onToggleHeart: (offer: AttractionOfferView) => void;
@@ -37,7 +48,6 @@ export function AttractionStack({
   onOpenDetail: (offer: AttractionOfferView) => void;
 }) {
   const [sort, setSort] = useState<AttractionSortMode>("fit");
-  const [showPrivate, setShowPrivate] = useState(false);
   const [offers, setOffers] = useState(attractions.offers);
   const [mock, setMock] = useState(attractions.mock);
   const [recommendedId, setRecommendedId] = useState(attractions.recommendedId);
@@ -53,7 +63,7 @@ export function AttractionStack({
       const res = await fetch("/api/attractions/more", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: moreKey, excludeIds: seenRef.current }),
+        body: JSON.stringify({ key: moreKey, excludeIds: seenRef.current, tier: tab }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = (await res.json()) as {
@@ -69,7 +79,6 @@ export function AttractionStack({
       setMock(!!d.mock);
       setRecommendedId(undefined); // the badge belongs to the first batch
       setSort("fit");
-      setShowPrivate(false); // a replacement batch starts on the regular view
       setMoreState(d.remaining > 0 ? "idle" : "exhausted");
     } catch (err) {
       console.error("Attraction show more failed:", err);
@@ -77,33 +86,41 @@ export function AttractionStack({
     }
   }
 
-  // Private tours leave the default stack — a EUR 278/adult private Duomo
-  // visit beside a EUR 7 cruise reads as broken even though both are correct.
+  // Private tours get their own tab — a EUR 278/adult private Duomo visit
+  // beside a EUR 7 cruise reads as broken even though both are correct.
   const privateOffers = offers.filter((o) => o.private);
   const regularOffers = offers.filter((o) => !o.private);
-  // Milan today returns ONLY private tours. Defaulting to the regular view
-  // would render an empty stack, so when there is nothing regular to fall back
-  // to the private ones are what's shown. (The concierge saying so in words is
-  // the behavior-spec round, not this one.)
-  const onlyPrivate = privateOffers.length > 0 && regularOffers.length === 0;
-  const viewingPrivate = showPrivate || onlyPrivate;
-  const visible = viewingPrivate ? privateOffers : regularOffers;
+  // Pool-wide when the ticket carried them (Barcelona: 30 private of which
+  // none were among the shown eight), else the shown set, which IS the pool
+  // when there is nothing more to fetch.
+  const counts: TabCounts = tiers ?? {
+    regular: regularOffers.length,
+    private: privateOffers.length,
+  };
+  const [tab, setTab] = useState<AttractionTabKey>(tabPlan(counts).active);
+  const panelId = useId();
+  const visible = tab === "private" ? privateOffers : regularOffers;
 
   const sorted = sortAttractionOffers(visible, sort, recommendedId);
   return (
     <div className="mt-2 flex w-full max-w-full flex-col gap-2 md:max-w-[82%]">
-      {visible.length > 1 || (privateOffers.length > 0 && !onlyPrivate) ? (
-        <AttractionSortChips
-          lang={attractions.lang}
-          active={sort}
-          onChange={setSort}
-          // Hidden when every offer is private: the chip would be the only
-          // view there is, and a toggle that cannot toggle is noise.
-          privateCount={onlyPrivate ? 0 : privateOffers.length}
-          showPrivate={viewingPrivate}
-          onTogglePrivate={() => setShowPrivate((v) => !v)}
-        />
+      <AttractionTabs
+        lang={attractions.lang}
+        counts={counts}
+        active={tab}
+        onChange={setTab}
+        panelId={panelId}
+        idPrefix={panelId}
+      />
+      {visible.length > 1 ? (
+        <AttractionSortChips lang={attractions.lang} active={sort} onChange={setSort} />
       ) : null}
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={`${panelId}-tab-${tab}`}
+        className="flex flex-col gap-2"
+      >
       {sorted.map((offer, ci) => (
         <div
           key={offer.id}
@@ -122,6 +139,7 @@ export function AttractionStack({
           />
         </div>
       ))}
+      </div>
       {moreKey ? (
         <ShowMoreButton lang={attractions.lang} state={moreState} onClick={() => void showMore()} />
       ) : null}

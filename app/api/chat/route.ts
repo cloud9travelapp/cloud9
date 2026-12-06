@@ -39,6 +39,7 @@ import {
   sortOffersBy as sortAttractionsBy,
 } from "@/lib/attractions/present";
 import { collectShownAttractionIds, stripMoreBlock } from "@/lib/chat/blocks";
+import type { MoreTiers } from "@/lib/chat/blocks";
 import { withHistoryCacheBreakpoint } from "@/lib/chat/cache";
 import { insertTimelineItem } from "@/lib/timeline/repo";
 import { parseTimelineDraft } from "@/lib/timeline/validate";
@@ -637,7 +638,7 @@ async function runAttractionSearch(
    *  this traveller already seen" is a fact the server owns, and a model that
    *  mis-remembers it would re-serve the same stack as "more". */
   shownIds: string[] = [],
-): Promise<{ result: string; moreKey?: string }> {
+): Promise<{ result: string; moreKey?: string; tiers?: MoreTiers }> {
   // Self-diagnosing dispatch log: the deployed commit + the raw provider env
   // value. Fires whenever search_attractions runs, at the ROUTE level (before
   // the provider switch), so it reveals a stale build or a wrong env value
@@ -745,10 +746,19 @@ async function runAttractionSearch(
       IS_MOCK_ATTRACTION_PROVIDER ||
       (results.length > 0 && results.every((o) => o.id.startsWith("mock-")));
     let moreKey: string | undefined;
+    let tiers: MoreTiers | undefined;
     if (offers.length > 0) {
       try {
         const pool = await peekAttractions(query);
         if (pool) {
+          // Pool-wide tab counts, read from the SAME peek the ticket probe
+          // already does — no extra work. They ride the ticket so the tab
+          // labels survive a reload; counting only the shown 8 made
+          // Barcelona's 30 private tours invisible (0 of 8 shown were private).
+          tiers = {
+            regular: pool.filter((o) => !o.private).length,
+            private: pool.filter((o) => o.private).length,
+          };
           const probe = nextAttractionBatch(pool, {
             priceLevel: query.priceLevel,
             sortBy,
@@ -772,7 +782,7 @@ async function runAttractionSearch(
         /* best-effort — no button beats a wrong button */
       }
     }
-    return { result: JSON.stringify({ mock, offers }), moreKey };
+    return { result: JSON.stringify({ mock, offers }), moreKey, ...(tiers ? { tiers } : {}) };
   } catch (err) {
     console.error("Attraction search failed:", err);
     await logDiag("attraction_search_error", { message: String(err).slice(0, 300) });
@@ -1468,6 +1478,7 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
       // never sees it; displayText strips it from every surface).
       let staysMoreKey: string | null = null;
       let attractionsMoreKey: string | null = null;
+      let attractionTiers: MoreTiers | null = null;
       try {
         // Tool round-trip loop. A normal reply (no tool call) streams exactly as
         // before and breaks after the first turn; a flight request adds one hop:
@@ -1565,6 +1576,7 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
               );
               result = r.result;
               if (r.moreKey) attractionsMoreKey = r.moreKey;
+              if (r.tiers) attractionTiers = r.tiers;
               await logUserEvent("attraction_search", {
                 userId: user.id,
                 tripId: trip.id,
@@ -1611,7 +1623,7 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
         // which offers block is present.
         const moreKey = staysMoreKey || attractionsMoreKey;
         if (moreKey) {
-          const moreBlock = `\n<<MORE>>\n${JSON.stringify({ key: moreKey })}\n<<END>>`;
+          const moreBlock = `\n<<MORE>>\n${JSON.stringify({ key: moreKey, ...(attractionTiers ? { tiers: attractionTiers } : {}) })}\n<<END>>`;
           assistantText += moreBlock;
           controller.enqueue(encoder.encode(moreBlock));
         }
