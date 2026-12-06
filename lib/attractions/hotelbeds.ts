@@ -737,7 +737,12 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
     // A silent misclassification should be one SQL query away. `signals` says
     // WHICH of the provider's words fired, so a rule that starts over- or
     // under-matching is visible before a user runs into it.
-    await logDiag("attraction_tiering", {
+    // Kind is SIGNALS, not tiering: this row answers "which of the provider's
+    // words fired", over the whole mapped set. The route owns
+    // `attraction_tiering`, which records the mapped AND the capped counts —
+    // only the route knows the cap, and one row carrying both is what stops
+    // the two being read as each other.
+    await logDiag("attraction_private_signals", {
       destination: query.destination,
       ...tierCounts(offers),
       signals,

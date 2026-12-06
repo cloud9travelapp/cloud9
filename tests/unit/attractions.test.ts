@@ -394,3 +394,35 @@ describe("rateDetails.totalAmount is an object (real shape)", async () => {
     expect(out[0].groupTotal).toBeUndefined();
   });
 });
+
+describe("show-more exhaustion (what the EXHAUSTED tool reply rests on)", async () => {
+  const { nextAttractionBatch } = await import("@/lib/attractions/present");
+
+  const pool = [
+    { id: "hb-1", name: "A", category: "tours", currency: "EUR", fromPrice: 10 },
+    { id: "hb-2", name: "B", category: "tours", currency: "EUR", fromPrice: 20 },
+    { id: "hb-3", name: "C", category: "tours", currency: "EUR", fromPrice: 30 },
+  ] as never[];
+
+  it("serves nothing once every id has been shown", () => {
+    // The chat path's "more options" reply is EXHAUSTED exactly here. If this
+    // returned offers, the concierge would re-show cards it just showed.
+    const out = nextAttractionBatch(pool, {
+      excludeIds: ["hb-1", "hb-2", "hb-3"],
+      batch: 8,
+    });
+    expect(out.offers).toEqual([]);
+    expect(out.remaining).toBe(0);
+  });
+
+  it("serves only the unseen ones, in pool order", () => {
+    const out = nextAttractionBatch(pool, { excludeIds: ["hb-1"], batch: 8 });
+    expect(out.offers.map((o) => o.id)).toEqual(["hb-2", "hb-3"]);
+    expect(out.remaining).toBe(0);
+  });
+
+  it("an unknown excluded id changes nothing (stale ids are harmless)", () => {
+    const out = nextAttractionBatch(pool, { excludeIds: ["hb-gone"], batch: 8 });
+    expect(out.offers).toHaveLength(3);
+  });
+});

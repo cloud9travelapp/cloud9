@@ -37,7 +37,7 @@ import {
   nextAttractionBatch,
   sortOffersBy as sortAttractionsBy,
 } from "@/lib/attractions/present";
-import { stripMoreBlock } from "@/lib/chat/blocks";
+import { collectShownAttractionIds, stripMoreBlock } from "@/lib/chat/blocks";
 import { withHistoryCacheBreakpoint } from "@/lib/chat/cache";
 import { insertTimelineItem } from "@/lib/timeline/repo";
 import { parseTimelineDraft } from "@/lib/timeline/validate";
@@ -614,6 +614,11 @@ const ATTRACTION_TOOL: Anthropic.Tool = {
         description:
           'Card order, ONLY when the user\'s own words ask for it: cheap-focus → "price"; location emphasis ("close to the center") → "distance"; time emphasis ("something quick", "a half-day") → "duration". Omit when they gave no such signal.',
       },
+      more: {
+        type: "boolean",
+        description:
+          'Set TRUE only when the traveller explicitly asks for MORE options of the same thing ("תראה לי עוד אופציות", "show me more", "what else is there"). Returns the NEXT batch from the cached results, skipping everything already shown in this conversation — same destination, dates and filters as before, so pass them unchanged. Costs no provider quota. Omit for a first search or any new/changed criteria.',
+      },
     },
     required: ["destination", "from", "to"],
   },
@@ -626,6 +631,11 @@ const ATTRACTION_TOOL: Anthropic.Tool = {
  */
 async function runAttractionSearch(
   input: unknown,
+  /** Attraction ids already shown in THIS conversation, derived server-side
+   *  from the stored messages. Never taken from the model: "which cards has
+   *  this traveller already seen" is a fact the server owns, and a model that
+   *  mis-remembers it would re-serve the same stack as "more". */
+  shownIds: string[] = [],
 ): Promise<{ result: string; moreKey?: string }> {
   // Self-diagnosing dispatch log: the deployed commit + the raw provider env
   // value. Fires whenever search_attractions runs, at the ROUTE level (before
@@ -636,7 +646,10 @@ async function runAttractionSearch(
     commit: (process.env.VERCEL_GIT_COMMIT_SHA ?? "?").slice(0, 7),
   });
   try {
-    const q = (input ?? {}) as Partial<AttractionQuery> & { sortBy?: unknown };
+    const q = (input ?? {}) as Partial<AttractionQuery> & {
+      sortBy?: unknown;
+      more?: unknown;
+    };
     const query: AttractionQuery = {
       destination: String(q.destination ?? "").trim(),
       from: String(q.from ?? ""),
@@ -665,15 +678,72 @@ async function runAttractionSearch(
           "Invalid search: need a destination and both from and to dates as YYYY-MM-DD.",
       };
     }
-    // Backstop above the provider's own 8s fetch-abort — a slow/hung Activities
-    // call aborts inside the provider and falls back to mock fast.
-    const results = await withTimeout(searchAttractions(query), 11000);
     const sortBy: AttractionSort | undefined =
       q.sortBy === "price" || q.sortBy === "distance" || q.sortBy === "duration"
         ? q.sortBy
         : undefined;
+
+    // ── "Show me more options" ──────────────────────────────────────────
+    // An explicit ask for more is an ANSWER, not an ambiguity. Re-running the
+    // normal path would return the SAME first 8 (the cap below is positional),
+    // so "more" reads the CACHED pool and serves the next batch minus
+    // everything this conversation has already shown. Cache-only: zero
+    // provider calls, so it never touches the 45/day budget.
+    if (q.more === true) {
+      const pool = await peekAttractions(query);
+      if (!pool) {
+        return {
+          result:
+            "NO_CACHED_POOL: the earlier results have expired. Run search_attractions again WITHOUT more:true for this destination and dates, then present the cards.",
+        };
+      }
+      const next = nextAttractionBatch(pool, {
+        priceLevel: query.priceLevel,
+        sortBy,
+        excludeIds: shownIds,
+        batch: 8,
+      });
+      await logDiag("attraction_more", {
+        destination: query.destination,
+        poolSize: pool.length,
+        alreadyShown: shownIds.length,
+        served: next.offers.length,
+        remaining: next.remaining,
+      });
+      if (next.offers.length === 0) {
+        return {
+          result:
+            "EXHAUSTED: no further attractions in my inventory for these dates beyond the ones already shown. Say so honestly in this turn's reply language — do NOT re-show the same offers and do NOT invent more.",
+        };
+      }
+      return {
+        result: JSON.stringify({
+          mock: next.offers.every((o) => o.id.startsWith("mock-")),
+          offers: next.offers,
+        }),
+      };
+    }
+
+    // Backstop above the provider's own 8s fetch-abort — a slow/hung Activities
+    // call aborts inside the provider and falls back to mock fast.
+    const results = await withTimeout(searchAttractions(query), 11000);
     let offers = sortBy ? sortAttractionsBy(results, sortBy) : results;
     offers = offers.slice(0, 8); // card cap (the block caps too); leaves the rest for "show more"
+    // BOTH populations, in one row: `mapped*` is the whole search result (what
+    // the city's inventory looks like) and `shown*` is what reaches the screen
+    // after this cap. Reading one as the other is exactly the confusion that
+    // cost a round — 19-of-20 private mapped, 7-of-8 private shown, same search.
+    await logDiag("attraction_tiering", {
+      destination: query.destination,
+      mappedTotal: results.length,
+      mappedPrivate: results.filter((o) => o.private).length,
+      mappedRegular: results.filter((o) => !o.private).length,
+      shownTotal: offers.length,
+      shownPrivate: offers.filter((o) => o.private).length,
+      shownRegular: offers.filter((o) => !o.private).length,
+      // The Milan/Florence shape: nothing regular reaches the screen.
+      allShownPrivate: offers.length > 0 && offers.every((o) => o.private),
+    });
     const mock =
       IS_MOCK_ATTRACTION_PROVIDER ||
       (results.length > 0 && results.every((o) => o.id.startsWith("mock-")));
@@ -1323,6 +1393,7 @@ ATTRACTIONS ("things to do" — tours, activities, experiences):
 <<END>>
 
   Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
+- "MORE OPTIONS" IS AN ANSWER, NOT AN AMBIGUITY. When they explicitly ask for more of the same thing ("תראה לי עוד אופציות", "show me more", "מה עוד יש"), do NOT ask a clarifying question and do NOT re-show the same cards: call search_attractions again with more:true and the SAME destination, dates and filters, then present the new cards in one ATTRACTIONS block with a short opening line. The tool returns the next batch from the cached results, skipping what they have already seen, and costs no quota. If it returns EXHAUSTED, say plainly that your inventory holds nothing further for these dates — never pad, never repeat an offer. If it returns NO_CACHED_POOL, run the search again without more:true and present those cards. A question is only right when they asked for something DIFFERENT (another category, another area) rather than more of the same.
 - ALWAYS present attractions as the ATTRACTIONS card block — the SAME offers-are-never-text rule as flights and stays, in EVERY context: first presentation, re-presentation ("show me those again"), comparisons, and TASTE-INFLUENCED picks. A "בהתאם למה שאהבת" recommendation that names an attraction is still an offer — it MUST arrive with its ATTRACTIONS card block in that same message; taste framing changes the opening sentence, never the format. Describing an attraction with its price in plain text without the block is always a bug. If you no longer have the exact offers JSON, call search_attractions again to get it (the cached search makes re-calling free), then emit the block. Choosing happens from the cards.
 
 You can use the search tools freely in one conversation — a flight, a hotel, and things to do for the same trip. That's the natural concierge flow.
@@ -1489,7 +1560,12 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
                 payload: { ...searchCriteria(block.input), resultCount: offersIn(result) },
               });
             } else if (block.name === "search_attractions") {
-              const r = await runAttractionSearch(block.input);
+              const r = await runAttractionSearch(
+                block.input,
+                collectShownAttractionIds(
+                  history.filter((h) => h.role === "assistant").map((h) => h.content),
+                ),
+              );
               result = r.result;
               if (r.moreKey) attractionsMoreKey = r.moreKey;
               await logUserEvent("attraction_search", {
