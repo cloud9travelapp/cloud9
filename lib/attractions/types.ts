@@ -58,6 +58,11 @@ export type AttractionOffer = {
    *  even though both prices are correct. Absent/false = regular.
    *  Set by `lib/attractions/classify.ts`; see there for what was measured. */
   private?: boolean;
+  /** MIXED product: private is one bookable option among several, so the card
+   *  stays in Attractions & tickets at its non-private price and shows an
+   *  "also available as a private tour" tag with this from-price. Never set
+   *  together with `private`, and the product is counted once. */
+  alsoPrivateFrom?: number;
   /** The provider's own RETAIL ("box office") price for the same adult band,
    *  beside our net `fromPrice`. CAPTURED ONLY — nothing displays it, and the
    *  pricing round (markup over net vs. a real consumer anchor) decides what

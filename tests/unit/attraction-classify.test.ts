@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { privateSignalFor, isPrivateAttraction, tierCounts } from "@/lib/attractions/classify";
+import {
+  classifyAttraction,
+  isPrivateAttraction,
+  tierCounts,
+} from "@/lib/attractions/classify";
+
+/** The signal alone — the shape most of these cases care about. */
+const privateSignalFor = (i: Parameters<typeof classifyAttraction>[0]) =>
+  classifyAttraction(i).signal;
 
 /**
  * Fixtures are the REAL product names from the live Paris / Berlin / Milan
@@ -87,12 +95,12 @@ describe("private classification — modality and description", () => {
     expect(
       privateSignalFor({
         name: "Visit Duomo with Rooftop Sky View",
-        modalityNames: ["Private Tour"],
+        modalities: [{ name: "Private Tour" }],
         description: "Skip-the-line guided tour of Duomo and rooftop terraces. Small group tour.",
       }),
     ).toBe("modality");
     expect(
-      privateSignalFor({ name: "Milan Highlights Walking Tour", modalityNames: ["Private Tour"] }),
+      privateSignalFor({ name: "Milan Highlights Walking Tour", modalities: [{ name: "Private Tour" }] }),
     ).toBe("modality");
   });
 
@@ -106,7 +114,7 @@ describe("private classification — modality and description", () => {
       "Berlin Wine Tasting and Winery Tour with a Wine Expert",
     ]) {
       expect(
-        privateSignalFor({ name, modalityNames: ["Tour"], description: "… your Private guide …" }),
+        privateSignalFor({ name, modalities: [{ name: "Tour" }], description: "… your Private guide …" }),
         name,
       ).toBe("description");
     }
@@ -124,7 +132,7 @@ describe("private classification — modality and description", () => {
       expect(
         privateSignalFor({
           name,
-          modalityNames: ["Lunch"],
+          modalities: [{ name: "Lunch" }],
           description: "An exclusive gastronomic experience with panoramic views.",
         }),
         name,
@@ -138,7 +146,7 @@ describe("private classification — modality and description", () => {
     expect(
       privateSignalFor({
         name: "Discover Berlin",
-        modalityNames: ["?"],
+        modalities: [{ name: "?" }],
         description: "A guided walk through the centre of Berlin.",
       }),
     ).toBeNull();
@@ -224,5 +232,100 @@ describe("splitMore carries pool tiers without breaking old messages", async () 
   it("ignores a malformed tiers object rather than guessing", () => {
     const c = 'x\n<<MORE>>\n{"key":"abc","tiers":{"regular":"ten"}}\n<<END>>';
     expect(splitMore(c)).toEqual({ key: "abc" });
+  });
+});
+
+describe("mixed products — private as ONE option among several", async () => {
+  const { classifyAttraction } = await import("@/lib/attractions/classify");
+
+  // Verbatim from attraction_search_cache, 2026-12-06. A EUR 48 small-group
+  // ticket (funicular, castle entry, guide, cable car) that the first rule
+  // filed under Private tours because of its EUR 159 upgrade.
+  const montjuic = {
+    name: "Barcelona Old Town and Sky Views: Montjuic Castle and Cable Car - Half-Day Tour",
+    modalities: [
+      { name: "Small Group Tour (Up to 15 people)", perPerson: 48 },
+      { name: "Private Tour", perPerson: 159 },
+    ],
+    // Its description mentions the private option — which is exactly why the
+    // description must NOT be consulted once a modality has spoken.
+    description: "… or upgrade to a private tour with your own guide …",
+  };
+
+  // The other mixed product in the corpus: EUR 819 "Transport only" beside
+  // two private upgrades.
+  const tuscan = {
+    name: "Tuscan Experience in Pisa, Siena, San Gimignano and Chianti",
+    modalities: [
+      { name: "Transport only", perPerson: 819 },
+      { name: "Private Option - Low Cost", perPerson: 1093 },
+      { name: "Private Option - VIP", perPerson: 1211 },
+    ],
+  };
+
+  it("keeps a mixed product OUT of the private tab and tags its upgrade price", () => {
+    expect(classifyAttraction(montjuic)).toEqual({
+      private: false,
+      signal: null,
+      alsoPrivateFrom: 159,
+    });
+  });
+
+  it("tags the CHEAPEST private option when there are several", () => {
+    expect(classifyAttraction(tuscan)).toEqual({
+      private: false,
+      signal: null,
+      alsoPrivateFrom: 1093,
+    });
+  });
+
+  it("still flags a product whose every modality is private", () => {
+    expect(
+      classifyAttraction({
+        name: "Visit Duomo with Rooftop Sky View",
+        modalities: [{ name: "Private Tour", perPerson: 278 }],
+        description: "Small group tour.",
+      }),
+    ).toEqual({ private: true, signal: "modality" });
+  });
+
+  // The five products the stricter "every modality private" rule would have
+  // wrongly unflagged: one generically-named modality, description says
+  // private, EUR 818. The modality list is uninformative, so it stays silent.
+  it("lets the description decide when NO modality names private", () => {
+    expect(
+      classifyAttraction({
+        name: "Discover Leipzig the City of Art and Music from Berlin",
+        modalities: [{ name: "Tour", perPerson: 818 }],
+        description: "… your Private guide …",
+      }),
+    ).toEqual({ private: true, signal: "description" });
+  });
+
+  it("a private-named product stays private whatever its modalities say", () => {
+    expect(
+      classifyAttraction({
+        name: "Best of Milan: Walking Tour with Duomo and the Rooftop - Half-Day Private Tour",
+        modalities: [{ name: "Tour", perPerson: 475 }],
+      }).signal,
+    ).toBe("name");
+  });
+
+  it("omits the tag price when the private option carries none", () => {
+    const out = classifyAttraction({
+      name: "Harbour Walk",
+      modalities: [{ name: "Shared", perPerson: 20 }, { name: "Private Tour" }],
+    });
+    expect(out.private).toBe(false);
+    expect(out.alsoPrivateFrom).toBeUndefined();
+  });
+
+  it("uses a group total when the private option has no per-person price", () => {
+    expect(
+      classifyAttraction({
+        name: "Harbour Walk",
+        modalities: [{ name: "Shared", perPerson: 20 }, { name: "Private Tour", groupTotal: 240 }],
+      }).alsoPrivateFrom,
+    ).toBe(240);
   });
 });

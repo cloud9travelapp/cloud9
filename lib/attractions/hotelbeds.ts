@@ -4,7 +4,7 @@ import { haversineKm } from "@/lib/stays/hotelbeds";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { logDiag } from "@/lib/diag";
 import { mockSearchAttractions } from "./mock";
-import { privateSignalFor, tierCounts } from "./classify";
+import { classifyAttraction, tierCounts } from "./classify";
 import type {
   AttractionCategory,
   AttractionModality,
@@ -725,22 +725,31 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
     const contentMs = Date.now() - tContent;
 
     // ── Private-tour classification (see lib/attractions/classify.ts) ──
-    const modalityNamesByCode = new Map<string, string[]>();
+    // The modality OBJECTS, not just their names: a mixed product needs the
+    // private option's price for the card's tag.
+    const modalitiesByCode = new Map<string, AttractionModality[]>();
     for (const a of rawActivities) {
       const code = a.code ?? a.activityCode;
-      if (code) modalityNamesByCode.set(code, mapModalities(a).map((m) => m.name));
+      if (code) modalitiesByCode.set(code, mapModalities(a));
     }
     const signals: Record<string, number> = {};
     offers = offers.map((o) => {
       const code = o.id.slice(3);
-      const signal = privateSignalFor({
+      const c = classifyAttraction({
         name: o.name,
-        modalityNames: modalityNamesByCode.get(code),
+        modalities: modalitiesByCode.get(code),
         description: prefetch.descriptions[code],
       });
-      if (!signal) return o;
-      signals[signal] = (signals[signal] ?? 0) + 1;
-      return { ...o, private: true };
+      if (c.private && c.signal) {
+        signals[c.signal] = (signals[c.signal] ?? 0) + 1;
+        return { ...o, private: true };
+      }
+      if (c.alsoPrivateFrom != null) {
+        // Counted as regular — the tag is not a tier.
+        signals.mixed = (signals.mixed ?? 0) + 1;
+        return { ...o, alsoPrivateFrom: c.alsoPrivateFrom };
+      }
+      return o;
     });
     // A silent misclassification should be one SQL query away. `signals` says
     // WHICH of the provider's words fired, so a rule that starts over- or

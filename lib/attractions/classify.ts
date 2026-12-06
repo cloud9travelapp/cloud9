@@ -36,29 +36,81 @@ const PRIVATE_RE = /\b(priva[td]|priv[ée])/i;
 
 export type PrivateSignal = "name" | "modality" | "description";
 
-/** Which signal (if any) marks this activity private — the provider's own
- *  words, in the order they are trustworthy. Returns null when nothing says
- *  private: an unmarked product stays in the default stack. */
-export function privateSignalFor(input: {
+type ModalityLike = { name: string; perPerson?: number; groupTotal?: number };
+
+export type AttractionClassification = {
+  /** Belongs in the Private tours tab. */
+  private: boolean;
+  signal: PrivateSignal | null;
+  /** Set ONLY on a mixed product — private is one bookable option among
+   *  several, so the card stays in Attractions & tickets at its non-private
+   *  price and carries an "also available as a private tour" tag with this
+   *  from-price. Counted once, never in the Private tab. */
+  alsoPrivateFrom?: number;
+};
+
+/**
+ * MEASURED 2026-12-06 on 282 cached products, after the first rule shipped and
+ * mis-filed a real offer.
+ *
+ * The modality signal used to fire when ANY modality named private, which
+ * flagged "Barcelona Old Town and Sky Views: Montjuic Castle and Cable Car"
+ * as a private tour. It is a EUR 48 small-group ticket whose SECOND modality
+ * is a EUR 159 private upgrade — so a ticketed attraction sat in the Private
+ * tab, displaying the small-group price. Two products in the corpus are this
+ * shape (the other: a Tuscan day trip, EUR 819 "Transport only" beside
+ * private options at 1093 and 1211).
+ *
+ * The obvious repair — "private only when EVERY modality is private" — was
+ * measured too, and would have flipped SEVEN products, five of them wrongly:
+ * Leipzig (EUR 818), Berlin Old Town (724), a winery tour (467) and a boat
+ * cruise (341) each have ONE generically-named "Tour" modality and a
+ * description that says private. Demoting the description there would push
+ * EUR 800 private tours back into Attractions & tickets — the exact symptom
+ * the tabs exist to prevent.
+ *
+ * So the modality signal only speaks when it has something to say: it decides
+ * only when at least one modality NAMES private. Otherwise it is silent and
+ * the description is still heard. Exactly the two mixed products change.
+ */
+export function classifyAttraction(input: {
   name?: string;
-  modalityNames?: string[];
+  modalities?: ModalityLike[];
   description?: string;
-}): PrivateSignal | null {
-  if (input.name && PRIVATE_RE.test(input.name)) return "name";
-  // Milan's "Visit Duomo with Rooftop Sky View" and "Milan Highlights Walking
-  // Tour" say nothing private in name OR description — only the modality does.
-  // Without this signal the all-private city would not even be detectable.
-  if (input.modalityNames?.some((m) => PRIVATE_RE.test(m))) return "modality";
-  if (input.description && PRIVATE_RE.test(input.description)) return "description";
-  return null;
+}): AttractionClassification {
+  if (input.name && PRIVATE_RE.test(input.name)) return { private: true, signal: "name" };
+
+  const mods = input.modalities ?? [];
+  const priv = mods.filter((m) => PRIVATE_RE.test(m.name ?? ""));
+  if (priv.length > 0) {
+    // All of them → a private product (Milan's Duomo: one modality, private).
+    if (priv.length === mods.length) return { private: true, signal: "modality" };
+    // Some of them → MIXED. Regular, tagged, and the description is NOT
+    // consulted: a product offering a private upgrade describes it in prose,
+    // which is why Montjuic's description says private too.
+    const prices = priv
+      .map((m) => m.perPerson ?? m.groupTotal)
+      .filter((n): n is number => typeof n === "number" && n > 0);
+    return {
+      private: false,
+      signal: null,
+      ...(prices.length ? { alsoPrivateFrom: Math.min(...prices) } : {}),
+    };
+  }
+
+  // No modality names private → the modality list is uninformative ("Tour"),
+  // so the description still decides, as it did before.
+  if (input.description && PRIVATE_RE.test(input.description))
+    return { private: true, signal: "description" };
+  return { private: false, signal: null };
 }
 
 export function isPrivateAttraction(input: {
   name?: string;
-  modalityNames?: string[];
+  modalities?: ModalityLike[];
   description?: string;
 }): boolean {
-  return privateSignalFor(input) !== null;
+  return classifyAttraction(input).private;
 }
 
 /** Tiering summary for the diag — a silent misclassification should be one

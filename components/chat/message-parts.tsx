@@ -78,8 +78,11 @@ export type AttractionOfferView = {
   rating?: number; // DISPLAY-WHEN-PRESENT only (never depended on)
   summary?: string;
   /** Provider-confirmed PRIVATE tour — kept out of the default stack and
-   *  shown behind its own chip. Copied verbatim from the tool result. */
+   *  shown behind its own tab. Copied verbatim from the tool result. */
   private?: boolean;
+  /** Mixed product: a private option exists alongside the shown one. Drives
+   *  the "also available as a private tour" tag; never set with `private`. */
+  alsoPrivateFrom?: number;
 };
 /** Client-side re-sort modes for an attractions card stack. "fit" = the
  *  delivered order with the recommended card floated first. */
@@ -1057,6 +1060,7 @@ const A_LABELS: Record<
     mock: string;
     myPick: string;
     kmFromCenter: (km: number) => string;
+    alsoPrivate: string;
     sortAria: string;
     sortLabel: Record<AttractionSortMode, string>;
   }
@@ -1071,6 +1075,7 @@ const A_LABELS: Record<
     mock: "נתוני דמה",
     myPick: "ההמלצה שלי",
     kmFromCenter: (km) => `${km} ק"מ מהמרכז`,
+    alsoPrivate: "אפשר גם כסיור פרטי",
     sortAria: "מיון אטרקציות",
     sortLabel: { fit: "הכי מתאים לי", priceAsc: "זול→יקר", priceDesc: "יקר→זול", distance: "קרוב למרכז" },
   },
@@ -1084,6 +1089,7 @@ const A_LABELS: Record<
     mock: "Test data",
     myPick: "My pick",
     kmFromCenter: (km) => `${km} km from center`,
+    alsoPrivate: "Also available as a private tour",
     sortAria: "Sort attractions",
     sortLabel: { fit: "Best fit", priceAsc: "Price ↑", priceDesc: "Price ↓", distance: "Near center" },
   },
@@ -1284,6 +1290,23 @@ export function AttractionCard({
             <span className="text-c-accent">★ {offer.rating.toFixed(1)}</span>
           ) : null}
         </div>
+      ) : null}
+
+      {typeof offer.alsoPrivateFrom === "number" && onOpenDetail ? (
+        // A tag, not an asterisk: the private option is real and bookable, and
+        // tapping it opens the modal where both modalities already list. The
+        // product stays counted once, in Attractions & tickets.
+        <button
+          type="button"
+          dir="auto"
+          onClick={onOpenDetail}
+          className="mt-2 inline-flex min-h-7 items-center gap-1.5 rounded-full border border-c-border bg-c-surface px-2.5 py-1 text-[11px] text-c-muted transition-colors hover:border-c-accent/50 hover:text-c-ink"
+        >
+          <span>{L.alsoPrivate}</span>
+          <span dir="ltr" className="tabular-nums">
+            {L.from} {money(offer.alsoPrivateFrom, offer.currency)}
+          </span>
+        </button>
       ) : null}
 
       {offer.summary ? (
