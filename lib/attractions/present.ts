@@ -130,20 +130,44 @@ export type TabCounts = Record<AttractionTabKey, number>;
  *  A tab with zero offers is not rendered; one category means no tabs at all.
  *  Default: the first tab with at least 3 offers, else the fullest — so
  *  Florence (1 regular, 19 private) cannot open on a lone Hard Rock Cafe. */
-export function tabPlan(counts: TabCounts): {
-  keys: AttractionTabKey[];
-  active: AttractionTabKey;
-} {
+export function tabPlan(
+  counts: TabCounts,
+  opts?: {
+    /** The traveller asked for a private or luxury experience. Intent beats
+     *  arithmetic: counts alone opened Attractions & tickets (6) over Private
+     *  tours (32) for someone who had just asked for a private guide, and the
+     *  "pick from the open tab" rule then forced a 48 EUR group ticket on
+     *  them (live, Barcelona 2026-12-06). */
+    preferPrivate?: boolean;
+  },
+): { keys: AttractionTabKey[]; active: AttractionTabKey } {
   const keys = (["regular", "private"] as const).filter((k) => counts[k] > 0);
   if (keys.length === 0) return { keys: [], active: "regular" };
+  if (opts?.preferPrivate && counts.private > 0) {
+    return { keys: [...keys], active: "private" };
+  }
   const firstSubstantial = keys.find((k) => counts[k] >= 3);
   const fullest = [...keys].sort((a, b) => counts[b] - counts[a])[0];
   return { keys: [...keys], active: firstSubstantial ?? fullest };
 }
 
-/** What the model is told about the tabs: the counts, and which one the
- *  traveller will be looking at. Without `opens` the concierge recommended an
+/** Why the opening tab is what it is. The concierge needs the REASON, not
+ *  just the tab: "most of what I have here is private tours" is honest in an
+ *  all-private city and nonsense to someone who just asked for a private
+ *  guide. */
+export type TabOpenedBy = "inventory" | "request";
+
+/** What the model is told about the tabs: the counts, which one the traveller
+ *  will be looking at, and why. Without `opens` the concierge recommended an
  *  offer sitting in the tab that was closed (live, Barcelona 2026-12-06). */
-export function tabsInfo(counts: TabCounts): TabCounts & { opens: AttractionTabKey } {
-  return { ...counts, opens: tabPlan(counts).active };
+export function tabsInfo(
+  counts: TabCounts,
+  opts?: { preferPrivate?: boolean },
+): TabCounts & { opens: AttractionTabKey; openedBy: TabOpenedBy } {
+  const opens = tabPlan(counts, opts).active;
+  return {
+    ...counts,
+    opens,
+    openedBy: opts?.preferPrivate && opens === "private" ? "request" : "inventory",
+  };
 }

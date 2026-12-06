@@ -340,6 +340,7 @@ describe("tabsInfo — what the model is told about the tabs", async () => {
       regular: 6,
       private: 32,
       opens: "regular",
+      openedBy: "inventory",
     });
   });
 
@@ -369,5 +370,99 @@ describe("tabsInfo — what the model is told about the tabs", async () => {
     const lib = await import("@/lib/attractions/present");
     const comp = await import("@/components/chat/attraction-tabs");
     expect(comp.tabPlan).toBe(lib.tabPlan);
+  });
+});
+
+describe("intent decides the opening tab — one rule, both sides", async () => {
+  const { tabPlan, tabsInfo } = await import("@/lib/attractions/present");
+
+  // The live failure: Barcelona 6 regular / 32 private, traveller asked for a
+  // private guide, counts opened Attractions & tickets and the "pick from the
+  // open tab" rule then handed them a 48 EUR group ticket.
+  it("opens PRIVATE when they asked, even though counts say otherwise", () => {
+    expect(tabPlan({ regular: 6, private: 32 }).active).toBe("regular");
+    expect(tabPlan({ regular: 6, private: 32 }, { preferPrivate: true }).active).toBe("private");
+  });
+
+  it("marks WHY it opened, so the honest line fires only for inventory", () => {
+    expect(tabsInfo({ regular: 6, private: 32 }, { preferPrivate: true })).toEqual({
+      regular: 6,
+      private: 32,
+      opens: "private",
+      openedBy: "request",
+    });
+    // Milan: private opens because that is all there is — not a request.
+    expect(tabsInfo({ regular: 0, private: 3 })).toEqual({
+      regular: 0,
+      private: 3,
+      opens: "private",
+      openedBy: "inventory",
+    });
+  });
+
+  it("asked for private where there is none: falls back, and never claims a request opened it", () => {
+    const out = tabsInfo({ regular: 9, private: 0 }, { preferPrivate: true });
+    expect(out.opens).toBe("regular");
+    expect(out.openedBy).toBe("inventory");
+  });
+
+  it("leaves the counts rule untouched when nothing was asked", () => {
+    for (const c of [
+      { regular: 10, private: 30 },
+      { regular: 1, private: 19 },
+      { regular: 2, private: 1 },
+    ]) {
+      expect(tabPlan(c, { preferPrivate: false }).active).toBe(tabPlan(c).active);
+    }
+  });
+});
+
+describe("the server note carries the decision to the client", async () => {
+  const { splitMore, splitAttractions, lastAttractionIntentWasPrivate } = await import(
+    "@/lib/chat/blocks"
+  );
+  const note = (o: Record<string, unknown>) => `x\n<<MORE>>\n${JSON.stringify(o)}\n<<END>>`;
+
+  it("parses a note with NO key — Milan has no next batch", () => {
+    expect(splitMore(note({ tiers: { regular: 0, private: 3 }, opens: "private", openedBy: "inventory" }))).toEqual({
+      tiers: { regular: 0, private: 3 },
+      opens: "private",
+      openedBy: "inventory",
+    });
+  });
+
+  it("still returns the key for a ticket written before any of this", () => {
+    expect(splitMore(note({ key: "abc" }))).toEqual({ key: "abc" });
+  });
+
+  it("remembers intent across the conversation, and lets a later search clear it", () => {
+    const asked = note({ opens: "private", openedBy: "request" });
+    const later = note({ opens: "regular", openedBy: "inventory" });
+    expect(lastAttractionIntentWasPrivate([asked])).toBe(true);
+    expect(lastAttractionIntentWasPrivate([asked, "plain message"])).toBe(true);
+    expect(lastAttractionIntentWasPrivate([asked, later])).toBe(false);
+    expect(lastAttractionIntentWasPrivate([])).toBe(false);
+  });
+
+  const stack = (recommendedId: string, extra = "") =>
+    `Here you go.\n<<ATTRACTIONS>> {"lang":"he","mock":false,"recommendedId":"${recommendedId}","offers":[` +
+    `{"id":"hb-A","name":"Ticket","category":"tours","currency":"EUR","fromPrice":12},` +
+    `{"id":"hb-B","name":"Private Tour","category":"tours","currency":"EUR","fromPrice":278,"private":true}` +
+    `]} <<END>>${extra}`;
+
+  it("badges a private pick when the PRIVATE tab opens (Milan, and after a request)", () => {
+    const content = stack("hb-B", `\n<<MORE>>\n{"opens":"private","openedBy":"inventory"}\n<<END>>`);
+    expect(splitAttractions(content).attractions?.recommendedId).toBe("hb-B");
+  });
+
+  it("still drops it when the REGULAR tab opens", () => {
+    const content = stack("hb-B", `\n<<MORE>>\n{"opens":"regular","openedBy":"inventory"}\n<<END>>`);
+    expect(splitAttractions(content).attractions?.recommendedId).toBeUndefined();
+  });
+
+  it("fails closed when there is no note at all", () => {
+    expect(splitAttractions(stack("hb-B")).attractions?.recommendedId).toBeUndefined();
+    // a regular pick is unaffected either way
+    expect(splitAttractions(stack("hb-A")).attractions?.recommendedId).toBe("hb-A");
   });
 });

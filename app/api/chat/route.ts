@@ -37,9 +37,15 @@ import {
   moreAttractionResult,
   nextAttractionBatch,
   tabsInfo,
+  type AttractionTabKey,
+  type TabOpenedBy,
   sortOffersBy as sortAttractionsBy,
 } from "@/lib/attractions/present";
-import { collectShownAttractionIds, stripMoreBlock } from "@/lib/chat/blocks";
+import {
+  collectShownAttractionIds,
+  lastAttractionIntentWasPrivate,
+  stripMoreBlock,
+} from "@/lib/chat/blocks";
 import type { MoreTiers } from "@/lib/chat/blocks";
 import { withHistoryCacheBreakpoint } from "@/lib/chat/cache";
 import { insertTimelineItem } from "@/lib/timeline/repo";
@@ -617,6 +623,11 @@ const ATTRACTION_TOOL: Anthropic.Tool = {
         description:
           'Card order, ONLY when the user\'s own words ask for it: cheap-focus → "price"; location emphasis ("close to the center") → "distance"; time emphasis ("something quick", "a half-day") → "duration". Omit when they gave no such signal.',
       },
+      privateRequested: {
+        type: "boolean",
+        description:
+          "TRUE only when their OWN words ask for a private or luxury experience (סיור פרטי, מדריך פרטי, משהו יוקרתי, private tour, luxury). It opens the Private tours tab instead of letting the counts decide. Pass it again on later searches in the same thread while that is still what they want, and pass FALSE when they move off it (משהו רגיל, something cheaper). Omit otherwise.",
+      },
       more: {
         type: "boolean",
         description:
@@ -639,7 +650,16 @@ async function runAttractionSearch(
    *  this traveller already seen" is a fact the server owns, and a model that
    *  mis-remembers it would re-serve the same stack as "more". */
   shownIds: string[] = [],
-): Promise<{ result: string; moreKey?: string; tiers?: MoreTiers }> {
+  /** The conversation already opened on private BY REQUEST. Server-derived
+   *  from its own earlier notes, so the intent outlives a forgetful model. */
+  stickyPrivate = false,
+): Promise<{
+  result: string;
+  moreKey?: string;
+  tiers?: MoreTiers;
+  opens?: AttractionTabKey;
+  openedBy?: TabOpenedBy;
+}> {
   // Self-diagnosing dispatch log: the deployed commit + the raw provider env
   // value. Fires whenever search_attractions runs, at the ROUTE level (before
   // the provider switch), so it reveals a stale build or a wrong env value
@@ -652,7 +672,14 @@ async function runAttractionSearch(
     const q = (input ?? {}) as Partial<AttractionQuery> & {
       sortBy?: unknown;
       more?: unknown;
+      privateRequested?: unknown;
     };
+    // Intent, resolved ONCE and in one place. An explicit false clears the
+    // sticky state; an absent flag keeps it, so "show me more options" three
+    // turns after "I want a private guide" still opens the private tab.
+    const preferPrivate =
+      q.privateRequested === true ||
+      (q.privateRequested !== false && stickyPrivate);
     const query: AttractionQuery = {
       destination: String(q.destination ?? "").trim(),
       from: String(q.from ?? ""),
@@ -713,6 +740,15 @@ async function runAttractionSearch(
         served: next.offers.length,
         remaining: next.remaining,
       });
+      // The next batch is still a STACK: it needs the same tab note, or the
+      // private tab the traveller asked for silently reverts on the follow-up.
+      const moreTabs = tabsInfo(
+        {
+          regular: pool.filter((o) => !o.private).length,
+          private: pool.filter((o) => o.private).length,
+        },
+        { preferPrivate },
+      );
       const more = moreAttractionResult(next);
       if (more.exhausted) {
         return {
@@ -720,7 +756,12 @@ async function runAttractionSearch(
             'EXHAUSTED (remaining: 0): no further attractions in my inventory for these dates beyond the ones already shown. Say so honestly in this turn\'s reply language — do NOT re-show the same offers and do NOT invent more.',
         };
       }
-      return { result: JSON.stringify(more) };
+      return {
+        result: JSON.stringify({ ...more, tabs: moreTabs }),
+        tiers: { regular: moreTabs.regular, private: moreTabs.private },
+        opens: moreTabs.opens,
+        openedBy: moreTabs.openedBy,
+      };
     }
 
     // Backstop above the provider's own 8s fetch-abort — a slow/hung Activities
@@ -793,11 +834,14 @@ async function runAttractionSearch(
         regular: offers.filter((o) => !o.private).length,
         private: offers.filter((o) => o.private).length,
       },
+      { preferPrivate },
     );
     return {
       result: JSON.stringify({ mock, offers, tabs }),
       moreKey,
-      ...(tiers ? { tiers } : {}),
+      tiers: { regular: tabs.regular, private: tabs.private },
+      opens: tabs.opens,
+      openedBy: tabs.openedBy,
     };
   } catch (err) {
     console.error("Attraction search failed:", err);
@@ -1415,7 +1459,7 @@ ATTRACTIONS ("things to do" — tours, activities, experiences):
 {"lang":"he","mock":true,"recommendedId":"mock-abc-3","offers":[ ... ]}
 <<END>>
 
-  Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). THE CARDS ARE SPLIT INTO TABS AND ONLY ONE IS OPEN. An offer carrying "private": true is a private tour and sits in its own tab; the tool result's "tabs" gives the counts and which one OPENS ("regular" = אטרקציות וכרטיסים, "private" = סיורים פרטיים). Your best-fit sentence and "recommendedId" must name an offer from the tab that OPENS — recommending a card the traveller cannot see reads as a broken product. NEVER frame a private offer as the best VALUE in ANY wording ("הכי שווה", "הכי משתלם", "המחיר הטוב ביותר", "best value", "best deal") unless they explicitly asked for a private or luxury experience: a private tour costs several times more PER PERSON than a regular ticket. When the tab that OPENS is the private one, still give exactly ONE pick — framed by FIT (what suits this traveller: their pace, who they are travelling with, what they have said they like), never by value or price — and say ONCE, scoped to inventory ("במלאי שלי כרגע…"), that most of what is available there right now is private tours; never that the city has nothing else. NEVER state how many options there are ("שמונה אפשרויות", "יש 12 אטרקציות") — the tabs carry their own counts and any number you write will contradict the screen; describe the options instead of counting them. At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
+  Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). THE CARDS ARE SPLIT INTO TABS AND ONLY ONE IS OPEN. An offer carrying "private": true is a private tour and sits in its own tab; the tool result's "tabs" gives the counts and which one OPENS ("regular" = אטרקציות וכרטיסים, "private" = סיורים פרטיים). Your best-fit sentence and "recommendedId" must name an offer from the tab that OPENS — recommending a card the traveller cannot see reads as a broken product. NEVER frame a private offer as the best VALUE in ANY wording ("הכי שווה", "הכי משתלם", "המחיר הטוב ביותר", "best value", "best deal") unless they explicitly asked for a private or luxury experience: a private tour costs several times more PER PERSON than a regular ticket. When the tab that OPENS is the private one, still give exactly ONE pick — framed by FIT (what suits this traveller: their pace, who they are travelling with, what they have said they like), never by value or price. WHY it opened decides what you say about it: "openedBy":"inventory" means it opened because that is what I hold, so say ONCE, scoped to inventory ("במלאי שלי כרגע…"), that most of what is available there right now is private tours — never that the city has nothing else; "openedBy":"request" means they ASKED for private, so say nothing about it at all and simply recommend. If they asked for private and "private" is 0, say honestly and inventory-scoped that I have no private tours there right now, and recommend from what I do have. NEVER describe the INTERFACE — not "לשונית", not "tab", not "רשימה נפרדת", not where a card sits or what the traveller should press. The screen shows all of that; you recommend. If the tab you want is the one that opens, just make the recommendation. NEVER state how many options there are ("שמונה אפשרויות", "יש 12 אטרקציות") — the tabs carry their own counts and any number you write will contradict the screen; describe the options instead of counting them. At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
 - "MORE OPTIONS" IS AN ANSWER, NOT AN AMBIGUITY. When they explicitly ask for more of the same thing ("תראה לי עוד אופציות", "show me more", "מה עוד יש"), do NOT ask a clarifying question and do NOT re-show the same cards: call search_attractions again with more:true and the SAME destination, dates and filters, then present the new cards in one ATTRACTIONS block with a short opening line. The tool returns the next batch from the cached results, skipping what they have already seen, and costs no quota. The result carries "remaining": how many further offers exist beyond the ones just served. You may say your inventory holds nothing further ONLY when the tool says remaining:0 or returns EXHAUSTED — if remaining is above 0, or absent, never claim there is nothing more; another "more" round is still available. If it returns NO_CACHED_POOL, run the search again without more:true and present those cards. A question is only right when they asked for something DIFFERENT (another category, another area) rather than more of the same.
 - ALWAYS present attractions as the ATTRACTIONS card block — the SAME offers-are-never-text rule as flights and stays, in EVERY context: first presentation, re-presentation ("show me those again"), comparisons, and TASTE-INFLUENCED picks. A "בהתאם למה שאהבת" recommendation that names an attraction is still an offer — it MUST arrive with its ATTRACTIONS card block in that same message; taste framing changes the opening sentence, never the format. Describing an attraction with its price in plain text without the block is always a bug. If you no longer have the exact offers JSON, call search_attractions again to get it (the cached search makes re-calling free), then emit the block. Choosing happens from the cards.
 
@@ -1494,7 +1538,11 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
       // never sees it; displayText strips it from every surface).
       let staysMoreKey: string | null = null;
       let attractionsMoreKey: string | null = null;
-      let attractionTiers: MoreTiers | null = null;
+      let attractionNote: {
+        tiers: MoreTiers;
+        opens: AttractionTabKey;
+        openedBy: TabOpenedBy;
+      } | null = null;
       try {
         // Tool round-trip loop. A normal reply (no tool call) streams exactly as
         // before and breaks after the first turn; a flight request adds one hop:
@@ -1584,15 +1632,18 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
                 payload: { ...searchCriteria(block.input), resultCount: offersIn(result) },
               });
             } else if (block.name === "search_attractions") {
+              const assistantSoFar = history
+                .filter((h) => h.role === "assistant")
+                .map((h) => h.content);
               const r = await runAttractionSearch(
                 block.input,
-                collectShownAttractionIds(
-                  history.filter((h) => h.role === "assistant").map((h) => h.content),
-                ),
+                collectShownAttractionIds(assistantSoFar),
+                lastAttractionIntentWasPrivate(assistantSoFar),
               );
               result = r.result;
               if (r.moreKey) attractionsMoreKey = r.moreKey;
-              if (r.tiers) attractionTiers = r.tiers;
+              if (r.tiers && r.opens && r.openedBy)
+                attractionNote = { tiers: r.tiers, opens: r.opens, openedBy: r.openedBy };
               await logUserEvent("attraction_search", {
                 userId: user.id,
                 tripId: trip.id,
@@ -1637,9 +1688,21 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
         // Stays and attractions are mutually exclusive per message, so at most
         // one MORE ticket exists; the client routes it to the right endpoint by
         // which offers block is present.
+        // Server-authored note for this stack: the show-more ticket when
+        // there IS more, and ALWAYS the attractions tab decision. Milan has
+        // no next batch, and without the note the client would re-derive the
+        // opening tab from counts and disagree with the concierge the moment
+        // intent overrides them.
         const moreKey = staysMoreKey || attractionsMoreKey;
-        if (moreKey) {
-          const moreBlock = `\n<<MORE>>\n${JSON.stringify({ key: moreKey, ...(attractionTiers ? { tiers: attractionTiers } : {}) })}\n<<END>>`;
+        if (moreKey || attractionNote) {
+          const notePayload = JSON.stringify({
+            ...(moreKey ? { key: moreKey } : {}),
+            ...(attractionNote ?? {}),
+          });
+          const moreBlock = `
+<<MORE>>
+${notePayload}
+<<END>>`;
           assistantText += moreBlock;
           controller.enqueue(encoder.encode(moreBlock));
         }

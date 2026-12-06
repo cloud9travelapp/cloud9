@@ -29,6 +29,7 @@ export function AttractionStack({
   attractions,
   moreKey,
   tiers,
+  opens,
   sessionSeenIds,
   isHearted,
   onToggleHeart,
@@ -41,6 +42,10 @@ export function AttractionStack({
    *  survive a reload. Absent when there is no ticket — and then the shown
    *  offers ARE the pool, so counting them is exact rather than a fallback. */
   tiers: MoreTiers | null;
+  /** Which tab the SERVER decided opens — counts alone cannot know that the
+   *  traveller asked for a private guide. Null only for stacks saved before
+   *  this shipped, which fall back to the counts rule. */
+  opens: AttractionTabKey | null;
   sessionSeenIds: string[];
   isHearted: (offerId: string) => boolean;
   onToggleHeart: (offer: AttractionOfferView) => void;
@@ -97,7 +102,7 @@ export function AttractionStack({
     regular: regularOffers.length,
     private: privateOffers.length,
   };
-  const [tab, setTab] = useState<AttractionTabKey>(tabPlan(counts).active);
+  const [tab, setTab] = useState<AttractionTabKey>(opens ?? tabPlan(counts).active);
   const panelId = useId();
   const visible = tab === "private" ? privateOffers : regularOffers;
 

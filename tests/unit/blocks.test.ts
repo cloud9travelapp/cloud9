@@ -347,9 +347,15 @@ describe("splitAttractions — a private tour can never be the recommendation", 
     expect(attractions?.offers.map((o) => o.id)).toEqual(["hb-A", "hb-B"]);
   });
 
-  it("allows it only when the request context explicitly asked for private", () => {
-    const { attractions } = splitAttractions(block("hb-B", `,"privateRequested":true`));
-    expect(attractions?.recommendedId).toBe("hb-B");
+  it("allows it when the SERVER's note says the private tab opens", () => {
+    // Previously this was a model-authored "privateRequested" flag in the
+    // block. It is gone: the model asserting that the traveller asked for
+    // private is exactly the disagreement the server note prevents.
+    const withNote = `${block("hb-B")}
+<<MORE>>
+{"opens":"private","openedBy":"request"}
+<<END>>`;
+    expect(splitAttractions(withNote).attractions?.recommendedId).toBe("hb-B");
   });
 
   it("carries the private flag through to the cards", () => {

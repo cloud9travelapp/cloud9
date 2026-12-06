@@ -323,20 +323,17 @@ export function splitAttractions(content: string): {
     let lang: Lang = "en";
     let offersRaw: unknown;
     let recommendedRaw: unknown;
-    let privateRequested = false;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const obj = parsed as {
         mock?: unknown;
         lang?: unknown;
         offers?: unknown;
         recommendedId?: unknown;
-        privateRequested?: unknown;
       };
       offersRaw = obj.offers;
       mock = obj.mock !== false; // label unless explicitly false
       lang = obj.lang === "he" ? "he" : "en"; // default en unless exactly "he"
       recommendedRaw = obj.recommendedId;
-      privateRequested = obj.privateRequested === true;
     } else if (Array.isArray(parsed)) {
       offersRaw = parsed;
     }
@@ -354,19 +351,21 @@ export function splitAttractions(content: string): {
     if (!offers.length) return { text, attractions: null };
     const shown = offers.slice(0, 8);
     // A recommendation counts only when it names a SHOWN offer, and — enforced
-    // HERE rather than left to prompt wording — never when that offer is a
-    // PRIVATE tour. The concierge must not steer a traveller to a service
-    // priced per booking unless they asked for one; a prompt rule is a request,
-    // this is a guarantee. `privateRequested` is the explicit opt-out for when
-    // the user DID ask for private/luxury; nothing sets it yet (the prompt rule
-    // that does belongs to the behavior-spec round), so today it always fails
-    // closed.
+    // HERE rather than left to prompt wording — never when that offer is
+    // private while the traveller is looking at the REGULAR tab: a badge on a
+    // card they cannot see is worse than no badge.
+    //
+    // Whether private is allowed comes from the SERVER's own note on this same
+    // message (the <<MORE>> block's `opens`), never from anything the model
+    // asserts. Milan is all-private and Barcelona-after-a-private-request
+    // opens private, and in both the badge belongs on the private card.
+    const opens = splitMore(content)?.opens;
     const named =
       typeof recommendedRaw === "string"
         ? shown.find((o) => o.id === recommendedRaw)
         : undefined;
     const recommendedId =
-      named && (privateRequested || !named.private) ? named.id : undefined;
+      named && (!named.private || opens === "private") ? named.id : undefined;
     return {
       text,
       attractions: { mock, lang, offers: shown, ...(recommendedId ? { recommendedId } : {}) },
@@ -423,18 +422,51 @@ export function splitDates(content: string): {
  *  the shown offers ARE the pool, so counting them is exact, not a fallback. */
 export type MoreTiers = { regular: number; private: number };
 
-export function splitMore(content: string): { key: string; tiers?: MoreTiers } | null {
+/** The server-authored note that rides an offer stack: the show-more ticket
+ *  when there IS more, the pool-wide tab counts, and WHICH TAB OPENS.
+ *
+ *  `key` is optional because the block is no longer only a ticket. Milan
+ *  returns three offers and has no next batch, so a key-only block would have
+ *  carried nothing — and the client would have had to re-derive the opening
+ *  tab from counts, which is exactly the disagreement this block exists to
+ *  prevent once intent ("I want a private guide") can override the counts. */
+export type MoreNote = {
+  key?: string;
+  tiers?: MoreTiers;
+  opens?: "regular" | "private";
+  openedBy?: "inventory" | "request";
+};
+
+export function splitMore(content: string): MoreNote | null {
   const raw = blockRaw(content, "MORE");
   if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw) as { key?: unknown; tiers?: unknown };
-    if (typeof parsed.key !== "string" || !parsed.key) return null;
+    const parsed = JSON.parse(raw) as {
+      key?: unknown;
+      tiers?: unknown;
+      opens?: unknown;
+      openedBy?: unknown;
+    };
     const t = parsed.tiers as Partial<MoreTiers> | undefined;
     const tiers =
       t && typeof t.regular === "number" && typeof t.private === "number"
         ? { regular: t.regular, private: t.private }
         : undefined;
-    return { key: parsed.key, ...(tiers ? { tiers } : {}) };
+    const opens =
+      parsed.opens === "regular" || parsed.opens === "private" ? parsed.opens : undefined;
+    const openedBy =
+      parsed.openedBy === "inventory" || parsed.openedBy === "request"
+        ? parsed.openedBy
+        : undefined;
+    const key = typeof parsed.key === "string" && parsed.key ? parsed.key : undefined;
+    // Nothing useful in it at all → treat as absent, as before.
+    if (!key && !tiers && !opens) return null;
+    return {
+      ...(key ? { key } : {}),
+      ...(tiers ? { tiers } : {}),
+      ...(opens ? { opens } : {}),
+      ...(openedBy ? { openedBy } : {}),
+    };
   } catch {
     return null;
   }
@@ -467,6 +499,20 @@ export function collectShownStayIds(contents: string[]): string[] {
 /** Every attraction id ever shown in this conversation (union across all
  *  ATTRACTIONS blocks) — the show-more exclusion seed. Mirrors
  *  collectShownStayIds. */
+/** Did this conversation's most recent attractions stack open on PRIVATE
+ *  because the traveller ASKED for it? Read from the server's own earlier
+ *  notes, never from the prose — so intent survives a later "show me more"
+ *  or a re-sort even if the model forgets to repeat the flag. It is cleared
+ *  the moment a later search says otherwise (openedBy "inventory"). */
+export function lastAttractionIntentWasPrivate(contents: string[]): boolean {
+  let last: "inventory" | "request" | undefined;
+  for (const c of contents) {
+    const openedBy = splitMore(c)?.openedBy;
+    if (openedBy) last = openedBy;
+  }
+  return last === "request";
+}
+
 export function collectShownAttractionIds(contents: string[]): string[] {
   const ids = new Set<string>();
   for (const c of contents) {
