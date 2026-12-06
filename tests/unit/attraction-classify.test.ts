@@ -329,3 +329,45 @@ describe("mixed products — private as ONE option among several", async () => {
     ).toBe(240);
   });
 });
+
+describe("tabsInfo — what the model is told about the tabs", async () => {
+  const { tabsInfo, tabPlan } = await import("@/lib/attractions/present");
+
+  it("names the tab that opens, alongside the counts", () => {
+    // Barcelona: the live case where the concierge recommended into the
+    // CLOSED tab because it had no idea which one opens.
+    expect(tabsInfo({ regular: 6, private: 32 })).toEqual({
+      regular: 6,
+      private: 32,
+      opens: "regular",
+    });
+  });
+
+  it("opens on private when regular is too thin to lead with (Florence)", () => {
+    expect(tabsInfo({ regular: 1, private: 19 }).opens).toBe("private");
+  });
+
+  it("opens on private when it is the only tier (Milan)", () => {
+    expect(tabsInfo({ regular: 0, private: 3 }).opens).toBe("private");
+  });
+
+  it("agrees with tabPlan — server and client read the SAME rule", () => {
+    // The point of moving tabPlan into lib: two copies would drift, and the
+    // drift would be invisible (the model recommending into a closed tab).
+    for (const c of [
+      { regular: 6, private: 32 },
+      { regular: 1, private: 19 },
+      { regular: 0, private: 3 },
+      { regular: 2, private: 1 },
+      { regular: 0, private: 0 },
+    ]) {
+      expect(tabsInfo(c).opens).toBe(tabPlan(c).active);
+    }
+  });
+
+  it("the component re-exports the very same function, not a copy", async () => {
+    const lib = await import("@/lib/attractions/present");
+    const comp = await import("@/components/chat/attraction-tabs");
+    expect(comp.tabPlan).toBe(lib.tabPlan);
+  });
+});

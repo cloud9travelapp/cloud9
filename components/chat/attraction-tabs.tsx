@@ -1,7 +1,17 @@
 "use client";
 
 import { useRef } from "react";
+import {
+  tabPlan,
+  type AttractionTabKey,
+  type TabCounts,
+} from "@/lib/attractions/present";
 import type { Lang } from "./message-parts";
+
+// Re-exported so the stack keeps importing tabs things from one place; the
+// RULE itself lives in lib because the server needs it too — it has to tell
+// the model which tab opens, and a second copy would drift from this one.
+export { tabPlan, type AttractionTabKey, type TabCounts };
 
 /**
  * Tabs for the attractions stack: "Attractions & tickets" | "Private tours".
@@ -20,8 +30,6 @@ import type { Lang } from "./message-parts";
  * until the sort-menu round, and two filled pills reading as one selection is
  * the confusion this replaces. Hence underline + weight, no fill, no radius.
  */
-export type AttractionTabKey = "regular" | "private";
-
 const T: Record<Lang, { regular: string; private: string; listLabel: string }> = {
   he: {
     regular: "אטרקציות וכרטיסים",
@@ -34,23 +42,6 @@ const T: Record<Lang, { regular: string; private: string; listLabel: string }> =
     listLabel: "Experience types",
   },
 };
-
-export type TabCounts = Record<AttractionTabKey, number>;
-
-/** Which tabs to render, and which opens first.
- *  A tab with zero offers is not rendered; one category means no tabs at all.
- *  Default: the first tab with at least 3 offers, else the fullest — so
- *  Florence (1 regular, 19 private) cannot open on a lone Hard Rock Cafe. */
-export function tabPlan(counts: TabCounts): {
-  keys: AttractionTabKey[];
-  active: AttractionTabKey;
-} {
-  const keys = (["regular", "private"] as const).filter((k) => counts[k] > 0);
-  if (keys.length === 0) return { keys: [], active: "regular" };
-  const firstSubstantial = keys.find((k) => counts[k] >= 3);
-  const fullest = [...keys].sort((a, b) => counts[b] - counts[a])[0];
-  return { keys: [...keys], active: firstSubstantial ?? fullest };
-}
 
 export function AttractionTabs({
   lang,

@@ -36,6 +36,7 @@ import {
   type AttractionSort,
   moreAttractionResult,
   nextAttractionBatch,
+  tabsInfo,
   sortOffersBy as sortAttractionsBy,
 } from "@/lib/attractions/present";
 import { collectShownAttractionIds, stripMoreBlock } from "@/lib/chat/blocks";
@@ -782,7 +783,22 @@ async function runAttractionSearch(
         /* best-effort — no button beats a wrong button */
       }
     }
-    return { result: JSON.stringify({ mock, offers }), moreKey, ...(tiers ? { tiers } : {}) };
+    // WHICH TAB THE TRAVELLER IS LOOKING AT. Without it the concierge
+    // recommended an offer sitting in the closed tab (live, Barcelona
+    // 2026-12-06: "הכי שווה" named a private tour while the stack opened on
+    // Attractions & tickets). Counts are pool-wide where known, else the
+    // shown set — which IS the pool when there is nothing more to fetch.
+    const tabs = tabsInfo(
+      tiers ?? {
+        regular: offers.filter((o) => !o.private).length,
+        private: offers.filter((o) => o.private).length,
+      },
+    );
+    return {
+      result: JSON.stringify({ mock, offers, tabs }),
+      moreKey,
+      ...(tiers ? { tiers } : {}),
+    };
   } catch (err) {
     console.error("Attraction search failed:", err);
     await logDiag("attraction_search_error", { message: String(err).slice(0, 300) });
@@ -1399,7 +1415,7 @@ ATTRACTIONS ("things to do" — tours, activities, experiences):
 {"lang":"he","mock":true,"recommendedId":"mock-abc-3","offers":[ ... ]}
 <<END>>
 
-  Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
+  Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). THE CARDS ARE SPLIT INTO TABS AND ONLY ONE IS OPEN. An offer carrying "private": true is a private tour and sits in its own tab; the tool result's "tabs" gives the counts and which one OPENS ("regular" = אטרקציות וכרטיסים, "private" = סיורים פרטיים). Your best-fit sentence and "recommendedId" must name an offer from the tab that OPENS — recommending a card the traveller cannot see reads as a broken product. NEVER frame a private offer as the best VALUE in ANY wording ("הכי שווה", "הכי משתלם", "המחיר הטוב ביותר", "best value", "best deal") unless they explicitly asked for a private or luxury experience: a private tour costs several times more PER PERSON than a regular ticket. When the tab that OPENS is the private one, still give exactly ONE pick — framed by FIT (what suits this traveller: their pace, who they are travelling with, what they have said they like), never by value or price — and say ONCE, scoped to inventory ("במלאי שלי כרגע…"), that most of what is available there right now is private tours; never that the city has nothing else. NEVER state how many options there are ("שמונה אפשרויות", "יש 12 אטרקציות") — the tabs carry their own counts and any number you write will contradict the screen; describe the options instead of counting them. At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
 - "MORE OPTIONS" IS AN ANSWER, NOT AN AMBIGUITY. When they explicitly ask for more of the same thing ("תראה לי עוד אופציות", "show me more", "מה עוד יש"), do NOT ask a clarifying question and do NOT re-show the same cards: call search_attractions again with more:true and the SAME destination, dates and filters, then present the new cards in one ATTRACTIONS block with a short opening line. The tool returns the next batch from the cached results, skipping what they have already seen, and costs no quota. The result carries "remaining": how many further offers exist beyond the ones just served. You may say your inventory holds nothing further ONLY when the tool says remaining:0 or returns EXHAUSTED — if remaining is above 0, or absent, never claim there is nothing more; another "more" round is still available. If it returns NO_CACHED_POOL, run the search again without more:true and present those cards. A question is only right when they asked for something DIFFERENT (another category, another area) rather than more of the same.
 - ALWAYS present attractions as the ATTRACTIONS card block — the SAME offers-are-never-text rule as flights and stays, in EVERY context: first presentation, re-presentation ("show me those again"), comparisons, and TASTE-INFLUENCED picks. A "בהתאם למה שאהבת" recommendation that names an attraction is still an offer — it MUST arrive with its ATTRACTIONS card block in that same message; taste framing changes the opening sentence, never the format. Describing an attraction with its price in plain text without the block is always a bug. If you no longer have the exact offers JSON, call search_attractions again to get it (the cached search makes re-calling free), then emit the block. Choosing happens from the cards.
 
