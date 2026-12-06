@@ -171,3 +171,17 @@ export function tabsInfo(
     openedBy: opts?.preferPrivate && opens === "private" ? "request" : "inventory",
   };
 }
+
+/**
+ * How many cards the active tab is missing.
+ *
+ * The 8-card cap is POSITIONAL over the whole sorted pool, so a tab can
+ * advertise 5 and render 2 — the other 3 sat past the cut (live 2026-12-06).
+ * The stack tops the active tab up from the cached pool, which costs no
+ * provider call and no model tokens; this decides how many to ask for, and is
+ * a pure function so the rule is tested rather than buried in an effect.
+ */
+export function tabFillNeed(opts: { visible: number; pool: number; cap?: number }): number {
+  const cap = opts.cap ?? 8;
+  return Math.max(0, Math.min(opts.pool, cap) - opts.visible);
+}

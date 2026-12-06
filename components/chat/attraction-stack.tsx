@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AttractionCard,
   AttractionSortChips,
@@ -16,6 +16,7 @@ import {
   type AttractionTabKey,
   type TabCounts,
 } from "./attraction-tabs";
+import { tabFillNeed } from "@/lib/attractions/present";
 
 /**
  * The attractions card stack: sort chips (when there's something to sort) +
@@ -105,6 +106,46 @@ export function AttractionStack({
   const [tab, setTab] = useState<AttractionTabKey>(opens ?? tabPlan(counts).active);
   const panelId = useId();
   const visible = tab === "private" ? privateOffers : regularOffers;
+
+  // TOP UP THE ACTIVE TAB. The 8-card cap is positional over the whole
+  // sorted pool, so a tab can advertise 5 and render 2 (live 2026-12-06) —
+  // the rest sat past the cut. Filling reads the CACHED pool through the same
+  // tier-scoped endpoint "show more" uses: no provider call, no model tokens.
+  // Unlike "show more" it APPENDS rather than replaces, and runs at most once
+  // per tier per stack so it can never loop or surprise anyone twice.
+  const filledRef = useRef<Set<AttractionTabKey>>(new Set());
+  useEffect(() => {
+    if (!moreKey || filledRef.current.has(tab)) return;
+    const visible = offers.filter((o) => (tab === "private" ? o.private : !o.private)).length;
+    const need = tabFillNeed({ visible, pool: counts[tab] });
+    filledRef.current.add(tab); // mark BEFORE awaiting: one attempt per tier
+    if (need <= 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/attractions/more", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: moreKey, excludeIds: seenRef.current, tier: tab }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = (await res.json()) as { offers?: AttractionOfferView[] };
+        const add = (d.offers ?? []).slice(0, need);
+        if (cancelled || !add.length) return;
+        // Appended ids join the seen set, or "show more" could re-serve them.
+        seenRef.current = [...seenRef.current, ...add.map((o) => o.id)];
+        setOffers((prev) => [...prev, ...add]);
+      } catch (err) {
+        // Silent on purpose: the tab simply stays as it was. A failed top-up
+        // is not worth an error state the traveller has to understand.
+        console.error("Attraction tab fill failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // counts come from the server note and never change for a given stack.
+  }, [tab, moreKey, offers, counts]);
 
   const sorted = sortAttractionOffers(visible, sort, recommendedId);
   return (

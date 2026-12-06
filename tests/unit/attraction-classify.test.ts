@@ -466,3 +466,23 @@ describe("the server note carries the decision to the client", async () => {
     expect(splitAttractions(stack("hb-A")).attractions?.recommendedId).toBe("hb-A");
   });
 });
+
+describe("tabFillNeed — topping up the active tab from the cached pool", async () => {
+  const { tabFillNeed } = await import("@/lib/attractions/present");
+
+  // The live case: the tab said 5 and rendered 2, because the 8-card cap is
+  // positional across the whole pool rather than per tier.
+  it("asks for exactly the missing cards", () => {
+    expect(tabFillNeed({ visible: 2, pool: 5 })).toBe(3);
+  });
+
+  it("never exceeds the card cap", () => {
+    expect(tabFillNeed({ visible: 0, pool: 40 })).toBe(8);
+    expect(tabFillNeed({ visible: 8, pool: 30 })).toBe(0);
+  });
+
+  it("asks for nothing when the tab already holds its pool", () => {
+    expect(tabFillNeed({ visible: 2, pool: 2 })).toBe(0);
+    expect(tabFillNeed({ visible: 3, pool: 1 })).toBe(0); // never negative
+  });
+});
