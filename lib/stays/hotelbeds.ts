@@ -533,6 +533,11 @@ async function fetchAvailability(
  *  when the daily budget is spent). Shared by the regular search and the
  *  hotel-by-name path. */
 async function fetchGeoOffers(query: StayQuery): Promise<StayOffer[]> {
+  // Wall-clock for the whole stay search. The attractions trace has carried
+  // `ms` since day one and this one never did, so "how long does a stays turn
+  // actually take" had no answer in SQL at all (measured 2026-12-06: 0 of 15
+  // rows). Cheap, and it makes the two providers comparable.
+  const t0 = Date.now();
   hotelbedsHeaders(); // throws early when keys are missing
   if (typeof query.latitude !== "number" || typeof query.longitude !== "number") {
     throw new Error(
@@ -558,7 +563,7 @@ async function fetchGeoOffers(query: StayQuery): Promise<StayOffer[]> {
   const key = cacheKey(query);
   const cached = await cacheGet(key);
   if (cached) {
-    await logDiag("stay_search_trace", { ...base, source: "cache", count: cached.length });
+    await logDiag("stay_search_trace", { ...base, source: "cache", count: cached.length, ms: Date.now() - t0 });
     return cached;
   }
 
@@ -587,6 +592,7 @@ async function fetchGeoOffers(query: StayQuery): Promise<StayOffer[]> {
     ...base,
     source: offers.length > 0 ? "live:real" : "live:empty",
     count: offers.length,
+    ms: Date.now() - t0,
   });
   // One row per excluded hotel, on the LIVE fetch only (cache hits re-serve the
   // same data — logging them again would inflate the rate). Watch this: if it

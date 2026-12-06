@@ -1656,6 +1656,12 @@ ${tripPrefs.length ? `This trip's stated preferences: ${tripPrefs.join("; ")}.\n
           output: usageTotals.output,
           gap_s: turnGapS,
           history_len: history.length,
+          // Already computed for the console line below, which Vercel drops
+          // after ~1h — so "where does a turn's time go" was unanswerable in
+          // SQL despite the numbers existing. Persisting them costs nothing.
+          pre_model_ms: preModelMs,
+          first_token_ms: firstTokenAt ? firstTokenAt - t0 : null,
+          total_ms: Date.now() - t0,
         });
         controller.close();
       }

@@ -573,6 +573,10 @@ type FetchResult = {
   firstKeys: string[];
   quotaHeaders: Record<string, string>;
   contentPrefetched: number;
+  /** Wall-clock of the batch CONTENT call alone, so the search's total can be
+   *  split into availability vs content — two different problems with two
+   *  different fixes, indistinguishable while the trace carried one number. */
+  contentMs: number;
   /** Distinct provider segmentation labels in this response. We localize these
    *  for display (SEGMENT_LABELS in message-parts), but have observed NONE so
    *  far because the cache stores mapped offers rather than the raw response —
@@ -713,8 +717,12 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
     // description adds 4 (Berlin's EUR 818 / 724 / 467 tours). The content is
     // already paid for in this same call — reading it here rather than
     // dropping it is the standing "the provider already supplies it" rule.
+    const tContent = Date.now();
     const prefetch = await prefetchActivityContent(offers.map((o) => o.id.slice(3)));
     const contentPrefetched = prefetch.count;
+    // The 2.8s p50 of a live search is useless as one number: availability and
+    // the batch content call are different problems with different fixes.
+    const contentMs = Date.now() - tContent;
 
     // ── Private-tour classification (see lib/attractions/classify.ts) ──
     const modalityNamesByCode = new Map<string, string[]>();
@@ -761,6 +769,7 @@ async function fetchActivities(query: AttractionQuery, key: string): Promise<Fet
       firstKeys: rawActivities[0] ? Object.keys(rawActivities[0]) : [],
       quotaHeaders: quotaishHeaders(res),
       contentPrefetched,
+      contentMs,
       segments: [
         ...new Set(
           rawActivities.flatMap((a) =>
