@@ -426,3 +426,41 @@ describe("show-more exhaustion (what the EXHAUSTED tool reply rests on)", async 
     expect(out.offers).toHaveLength(3);
   });
 });
+
+describe("moreAttractionResult — the concierge must never guess at exhaustion", async () => {
+  const { moreAttractionResult } = await import("@/lib/attractions/present");
+  const offer = (id: string) =>
+    ({ id, name: id, category: "tours", currency: "EUR", fromPrice: 10 }) as never;
+
+  it("reports remaining on a served batch", () => {
+    expect(moreAttractionResult({ offers: [offer("hb-1")], remaining: 24 })).toEqual({
+      exhausted: false,
+      mock: false,
+      offers: [offer("hb-1")],
+      remaining: 24,
+    });
+  });
+
+  // THE case this commit exists for. Live on 2026-12-06 three batches were
+  // served with 8 offers still unserved, and the concierge announced that
+  // inventory was exhausted anyway — it had no number to read. A full batch
+  // with remaining 0 and a full batch with remaining 8 must be distinguishable.
+  it("carries remaining:0 on the LAST batch without calling it exhausted", () => {
+    const out = moreAttractionResult({ offers: [offer("hb-9")], remaining: 0 });
+    expect(out).toMatchObject({ exhausted: false, remaining: 0 });
+    expect("remaining" in out && out.remaining).toBe(0);
+  });
+
+  it("only an EMPTY batch is exhausted", () => {
+    expect(moreAttractionResult({ offers: [], remaining: 0 })).toEqual({ exhausted: true });
+  });
+
+  it("labels a mock batch, and a real one only when every id is real", () => {
+    expect(moreAttractionResult({ offers: [offer("mock-1")], remaining: 1 })).toMatchObject({
+      mock: true,
+    });
+    expect(
+      moreAttractionResult({ offers: [offer("mock-1"), offer("hb-2")], remaining: 1 }),
+    ).toMatchObject({ mock: false });
+  });
+});

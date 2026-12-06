@@ -34,6 +34,7 @@ import {
 import type { AttractionOffer, AttractionQuery } from "@/lib/attractions/types";
 import {
   type AttractionSort,
+  moreAttractionResult,
   nextAttractionBatch,
   sortOffersBy as sortAttractionsBy,
 } from "@/lib/attractions/present";
@@ -710,18 +711,14 @@ async function runAttractionSearch(
         served: next.offers.length,
         remaining: next.remaining,
       });
-      if (next.offers.length === 0) {
+      const more = moreAttractionResult(next);
+      if (more.exhausted) {
         return {
           result:
-            "EXHAUSTED: no further attractions in my inventory for these dates beyond the ones already shown. Say so honestly in this turn's reply language — do NOT re-show the same offers and do NOT invent more.",
+            'EXHAUSTED (remaining: 0): no further attractions in my inventory for these dates beyond the ones already shown. Say so honestly in this turn\'s reply language — do NOT re-show the same offers and do NOT invent more.',
         };
       }
-      return {
-        result: JSON.stringify({
-          mock: next.offers.every((o) => o.id.startsWith("mock-")),
-          offers: next.offers,
-        }),
-      };
+      return { result: JSON.stringify(more) };
     }
 
     // Backstop above the provider's own 8s fetch-abort — a slow/hung Activities
@@ -1393,7 +1390,7 @@ ATTRACTIONS ("things to do" — tours, activities, experiences):
 <<END>>
 
   Set "lang" to your reply language ("he"/"en"). Copy "mock" and the entire "offers" array from the tool result — change NO value EXCEPT one: write each offer's "summary" in THIS TURN'S REPLY LANGUAGE (translate the provider's, which arrives in English), so descriptions read in the conversation's language. The "name" stays in its ORIGINAL language (it's the identifier you'd use at the venue, like a hotel name) — never translate names, ids, prices, categories, or any other field. Set "recommendedId" to the exact "id" your best-fit sentence names (must match a shown id; omit when you named no pick). At most one ATTRACTIONS block per message, valid JSON only. If the tool returns an error sentence instead of data, don't output a block — apologize briefly and offer to try again.
-- "MORE OPTIONS" IS AN ANSWER, NOT AN AMBIGUITY. When they explicitly ask for more of the same thing ("תראה לי עוד אופציות", "show me more", "מה עוד יש"), do NOT ask a clarifying question and do NOT re-show the same cards: call search_attractions again with more:true and the SAME destination, dates and filters, then present the new cards in one ATTRACTIONS block with a short opening line. The tool returns the next batch from the cached results, skipping what they have already seen, and costs no quota. If it returns EXHAUSTED, say plainly that your inventory holds nothing further for these dates — never pad, never repeat an offer. If it returns NO_CACHED_POOL, run the search again without more:true and present those cards. A question is only right when they asked for something DIFFERENT (another category, another area) rather than more of the same.
+- "MORE OPTIONS" IS AN ANSWER, NOT AN AMBIGUITY. When they explicitly ask for more of the same thing ("תראה לי עוד אופציות", "show me more", "מה עוד יש"), do NOT ask a clarifying question and do NOT re-show the same cards: call search_attractions again with more:true and the SAME destination, dates and filters, then present the new cards in one ATTRACTIONS block with a short opening line. The tool returns the next batch from the cached results, skipping what they have already seen, and costs no quota. The result carries "remaining": how many further offers exist beyond the ones just served. You may say your inventory holds nothing further ONLY when the tool says remaining:0 or returns EXHAUSTED — if remaining is above 0, or absent, never claim there is nothing more; another "more" round is still available. If it returns NO_CACHED_POOL, run the search again without more:true and present those cards. A question is only right when they asked for something DIFFERENT (another category, another area) rather than more of the same.
 - ALWAYS present attractions as the ATTRACTIONS card block — the SAME offers-are-never-text rule as flights and stays, in EVERY context: first presentation, re-presentation ("show me those again"), comparisons, and TASTE-INFLUENCED picks. A "בהתאם למה שאהבת" recommendation that names an attraction is still an offer — it MUST arrive with its ATTRACTIONS card block in that same message; taste framing changes the opening sentence, never the format. Describing an attraction with its price in plain text without the block is always a bug. If you no longer have the exact offers JSON, call search_attractions again to get it (the cached search makes re-calling free), then emit the block. Choosing happens from the cards.
 
 You can use the search tools freely in one conversation — a flight, a hotel, and things to do for the same trip. That's the natural concierge flow.

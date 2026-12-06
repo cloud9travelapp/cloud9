@@ -89,3 +89,31 @@ export function nextAttractionBatch(
     remaining: Math.max(0, fresh.length - batch),
   };
 }
+
+/**
+ * The tool-result shape for a "show me more" round.
+ *
+ * `remaining` is ALWAYS present on a served batch — including when it is 0.
+ * Measured 2026-12-06: the first live round of this feature served three
+ * batches and left 8 offers unserved, yet the concierge still announced that
+ * inventory was exhausted. It had no way to know: the tool returned offers and
+ * nothing else, so "is that everything?" was a guess that happened to sound
+ * graceful. A number it cannot misread is the fix; the prompt may claim
+ * exhaustion only when this says 0.
+ */
+export function moreAttractionResult(batch: {
+  offers: AttractionOffer[];
+  remaining: number;
+}):
+  | { exhausted: true }
+  | { exhausted: false; mock: boolean; offers: AttractionOffer[]; remaining: number } {
+  if (batch.offers.length === 0) return { exhausted: true };
+  return {
+    exhausted: false,
+    mock: batch.offers.every((o) => o.id.startsWith("mock-")),
+    offers: batch.offers,
+    // Note the case that matters most: a FULL batch with remaining 0 — the
+    // last offers served. The next "more" is the one that truthfully exhausts.
+    remaining: batch.remaining,
+  };
+}
